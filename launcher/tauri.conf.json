@@ -1,0 +1,66 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Don Pollo",
+  "version": "0.1.0",
+  "identifier": "com.donpollo.launcher",
+  "build": {
+    "frontendDist": "dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Don Pollo Launcher",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 1120,
+        "minHeight": 700,
+        "resizable": true,
+        "fullscreen": false,
+        "center": true,
+        "decorations": false,
+        "transparent": true,
+        "shadow": true,
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "windows": {
+      "nsis": {
+        "displayLanguageSelector": true
+      },
+      "wix": {
+        "upgradeCode": "8f4e2c1b-a7d4-4e8f-9b3c-5d7e9f1a2b4c"
+      }
+    }
+  },
+  "plugins": {
+    "shell": {
+      "open": true
+    },
+    "fs": {
+      "scope": {
+        "allow": [
+          "$APPDATA/don-pollo/**",
+          "$LOCALAPPDATA/don-pollo/**",
+          "$CACHE/don-pollo/**",
+          "$CONFIG/don-pollo/**"
+        ]
+      }
+    },
+    "updater": {
+      "endpoints": ["https://github.com/don-pollo/don-pollo/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IH...",
+      "windows": {
+        "installMode": "basic",
+        "installerArgs": ["/SILENT"]
+      }
+    }
+  }
+}

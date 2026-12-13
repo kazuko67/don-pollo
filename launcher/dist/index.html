@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>Don Pollo Launcher</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-tab="start">
+  <div class="app-shell">
+    <div class="drag-strip" data-tauri-drag-region></div>
+
+    <div class="window-controls">
+      <button class="win-btn" id="win-min" title="Minimizar" aria-label="Minimizar">
+        <svg viewBox="0 0 12 12"><line x1="2.4" y1="6" x2="9.6" y2="6"/></svg>
+      </button>
+      <button class="win-btn" id="win-max" title="Maximizar" aria-label="Maximizar">
+        <svg viewBox="0 0 12 12"><rect x="2.6" y="2.6" width="6.8" height="6.8" rx="1.2"/></svg>
+      </button>
+      <button class="win-btn win-close" id="win-close" title="Cerrar" aria-label="Cerrar">
+        <svg viewBox="0 0 12 12"><line x1="3.2" y1="3.2" x2="8.8" y2="8.8"/><line x1="8.8" y1="3.2" x2="3.2" y2="8.8"/></svg>
+      </button>
+    </div>
+
+    <aside class="sidebar">
+      <div class="brand" data-tauri-drag-region>
+        <div class="brand-mark">
+          <img src="assets/dp-logo.png" alt="Don Pollo">
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">DON <span>POLLO</span></div>
+          <div class="brand-sub">Xbox Compatibility</div>
+        </div>
+      </div>
+
+      <nav class="tabs" id="tabs"><!-- inyectado por app.js --></nav>
+
+      <div class="sidebar-footer">
+        <div class="status-chip"><span class="dot"></span> Sistema listo</div>
+        <div class="version">v0.1.0-dev · Windows</div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <div class="bg-layer"></div>
+      <div class="content-scroll">
+        <div class="main" id="main-content"><!-- inyectado por app.js --></div>
+      </div>
+      <footer class="footer">
+        <div class="status-bar" id="status-bar">
+          <span class="status-left"><span class="dot"></span> Detectando hardware...</span>
+        </div>
+        <div class="footer-right">
+          <span class="chip chip-cyan">60 FPS</span>
+          <span class="chip chip-pink">Frame Gen 2x</span>
+          <span class="chip">v0.1.0</span>
+        </div>
+      </footer>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
