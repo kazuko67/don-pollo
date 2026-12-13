@@ -1,0 +1,88 @@
+//! CLI argument parsing
+
+use clap::{Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "don-pollo", version, about = "Don Pollo - Xbox Series Compatibility Layer")]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Commands,
+
+    #[arg(long, global = true, help = "Enable verbose logging")]
+    pub verbose: bool,
+
+    #[arg(long, global = true, help = "Config file path")]
+    pub config: Option<PathBuf>,
+
+    #[arg(long, global = true, help = "Data directory")]
+    pub data_dir: Option<PathBuf>,
+
+    #[arg(long, global = true, help = "Cache directory")]
+    pub cache_dir: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+pub enum Commands {
+    /// Run the game
+    Run {
+        #[arg(help = "Path to game_scarlett_master.exe")]
+        game_exe: PathBuf,
+        
+        #[arg(long, help = "Execute immediately without launcher")]
+        execute: bool,
+        
+        #[arg(long, value_enum, help = "Console preset")]
+        console: Option<ConsolePreset>,
+        
+        #[arg(long, help = "Resolution (WxH)")]
+        resolution: Option<String>,
+        
+        #[arg(long, help = "Upscaler (dlss, fsr, xess, auto)")]
+        upscaler: Option<String>,
+        
+        #[arg(long, help = "Frame generation (on/off/2x/3x/4x)")]
+        frame_gen: Option<String>,
+    },
+    
+    /// Configure NVIDIA shader cache profile
+    #[command(name = "nv-profile")]
+    NvProfile {
+        #[arg(long, help = "Shader cache size in MB")]
+        mb: Option<u32>,
+    },
+    
+    /// Prepare shaders offline
+    #[command(name = "prepare-shaders")]
+    PrepareShaders {
+        #[arg(help = "Game directory")]
+        game_dir: PathBuf,
+        
+        #[arg(long, help = "Also precompile pipelines")]
+        pipelines: bool,
+    },
+    
+    /// Zip logs for bug reports
+    #[command(name = "zip-logs")]
+    ZipLogs {
+        #[arg(long, help = "Output zip path")]
+        output: Option<PathBuf>,
+    },
+    
+    /// Show current configuration
+    Config,
+    
+    /// Run diagnostics
+    Doctor,
+    
+    /// Launch GUI launcher
+    Launcher,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+pub enum ConsolePreset {
+    #[value(name = "series-s")]
+    SeriesS,
+    #[value(name = "series-x")]
+    SeriesX,
+}

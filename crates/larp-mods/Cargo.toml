@@ -1,0 +1,16 @@
+[package]
+name = "larp-mods"
+version = { workspace = true }
+edition = "2021"
+description = "Mods loader: .dll/.asi loading, ViceHook passthrough"
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+larp-core = { path = "../larp-core" }
+windows = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+walkdir = { workspace = true }
+libloading = "0.8"
+parking_lot = "0.12"

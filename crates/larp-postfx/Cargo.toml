@@ -1,0 +1,17 @@
+[package]
+name = "larp-postfx"
+version = { workspace = true }
+edition = "2021"
+description = "Post-processing toggles: motion blur, DoF, vignette, aim vignette, dark edges, heat haze"
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+larp-core = { path = "../larp-core" }
+windows = { workspace = true }
+d3d12 = { workspace = true }
+serde = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+parking_lot = "0.12"
+ini = { workspace = true }

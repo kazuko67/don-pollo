@@ -1,0 +1,29 @@
+[package]
+name = "larp-upscaler"
+version = { workspace = true }
+edition = "2021"
+description = "Upscaler abstraction: DLSS, FSR, XeSS, DittoSR, MVFG, Streamline"
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+larp-core = { path = "../larp-core" }
+larp-platform = { path = "../larp-platform" }
+windows = { workspace = true }
+d3d12 = { workspace = true }
+dxgi = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+libloading = "0.8"
+parking_lot = "0.12"
+
+[features]
+default = []
+dlss = []
+fsr = []
+xess = []
+dittosr = []
+mvfg = []
+streamline = []

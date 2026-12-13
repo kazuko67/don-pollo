@@ -1,0 +1,20 @@
+[package]
+name = "larp-platform"
+version = { workspace = true }
+edition = "2021"
+description = "Platform abstraction: Windows, Linux/Proton, SteamOS"
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+larp-core = { path = "../larp-core" }
+windows = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+directories = { workspace = true }
+cfg-if = "1.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = "0.28"

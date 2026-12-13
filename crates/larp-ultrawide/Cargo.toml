@@ -1,0 +1,18 @@
+[package]
+name = "larp-ultrawide"
+version = { workspace = true }
+edition = "2021"
+description = "VI-Ultrawide built-in: any aspect ratio, HUD/menu scaling, no dxgi.dll needed"
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+larp-core = { path = "../larp-core" }
+windows = { workspace = true }
+d3d12 = { workspace = true }
+serde = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+parking_lot = "0.12"
+ini = { workspace = true }

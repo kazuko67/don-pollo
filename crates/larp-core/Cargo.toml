@@ -1,0 +1,40 @@
+[package]
+name = "larp-core"
+version = { workspace = true }
+edition = "2021"
+description = "Core D3D12 engine: pipeline compiler, VRAM manager, command submission"
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+windows = { workspace = true }
+windows-core = { workspace = true }
+d3d12 = { workspace = true }
+dxgi = { workspace = true }
+dxc = { workspace = true }
+directx_math = { workspace = true }
+bytemuck = { workspace = true }
+glam = { workspace = true }
+half = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+puffin = { workspace = true }
+xxhash-rust = { workspace = true, features = ["xxh3"] }
+blake3 = { workspace = true }
+parking_lot = "0.12"
+crossbeam = "0.8"
+smallvec = "1.10"
+slotmap = "1.0"
+generational-arena = "0.2"
+dirs = "5.0"
+walkdir = "2.5"
+
+[features]
+default = []
+simd = ["bytemuck/derive"]

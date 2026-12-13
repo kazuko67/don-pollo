@@ -1,0 +1,32 @@
+[package]
+name = "larp-input"
+version = { workspace = true }
+edition = "2021"
+description = "Unified input: raw mouse/kb, DualSense HID, XInput, SDL3, F10 editor"
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+larp-core = { path = "../larp-core" }
+larp-platform = { path = "../larp-platform" }
+windows = { workspace = true }
+bytemuck = { workspace = true }
+glam = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+ini = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+parking_lot = "0.12"
+crossbeam = "0.8"
+hidapi = "2.1"
+gilrs = { version = "0.10", features = ["serde"] }
+sdl3 = { version = "0.1", optional = true }
+
+[features]
+default = []
+sdl3 = ["dep:sdl3"]

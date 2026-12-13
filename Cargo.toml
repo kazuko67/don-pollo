@@ -1,0 +1,185 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/don-pollo",
+    "crates/larp-core",
+    "crates/larp-runtime",
+    "crates/larp-input",
+    "crates/larp-upscaler",
+    "crates/larp-framegen",
+    "crates/larp-ultrawide",
+    "crates/larp-postfx",
+    "crates/larp-audio",
+    "crates/larp-mods",
+    "crates/larp-diag",
+    "crates/larp-platform",
+    "launcher",
+]
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["Don Pollo Contributors"]
+repository = "https://github.com/don-pollo/don-pollo"
+description = "Don Pollo - High-performance Xbox Series compatibility layer for Windows/Linux - 60 FPS target"
+categories = ["emulation", "graphics", "multimedia"]
+keywords = ["xbox", "series", "d3d12", "compatibility", "dlss", "fsr", "frame-generation", "don-pollo"]
+
+[workspace.dependencies]
+# Core
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Direct3D",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_System_Console",
+    "Win32_System_Environment",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Power",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Media_Audio",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+] }
+windows-core = "0.58"
+windows-targets = { version = "0.52", features = ["msvcrt"] }
+d3d12 = "0.5"
+dxgi = { version = "0.3.0-alpha4" }
+dxc = "1.0"
+fxc = "0.3"
+shaderc = { version = "0.14", features = ["spirv"] }
+spirv = "0.5"
+spirv-cross = { version = "0.5", features = ["hlsl"] }
+directx_math = "0.2"
+directx-tex = "0.2"
+
+# Async & Runtime
+tokio = { version = "1.38", features = ["full", "tracing"] }
+async-trait = "0.1"
+futures = "0.3"
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+ini = "2.0"
+
+# Logging & Diagnostics
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+tracing-appender = "0.2"
+color-eyre = "0.6"
+anyhow = "1.0"
+thiserror = "1.0"
+
+# Profiling & Performance
+puffin = "0.3"
+puffin_http = "0.3"
+criterion = "0.5"
+
+# SIMD & Math
+bytemuck = { version = "1.14", features = ["derive"] }
+glam = { version = "0.26", features = ["scalar-math"] }
+half = "2.0"
+
+# Hashing & Verification
+sha2 = "0.10"
+blake3 = "1.5"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+# Compression
+flate2 = "1.0"
+zip = "0.6"
+zstd = { version = "0.13", features = ["multithread"] }
+
+# CLI
+clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
+console = "0.15"
+indicatif = { version = "0.17", features = ["rayon"] }
+dialoguer = "0.11"
+
+# File System
+walkdir = "2"
+notify = "6"
+directories = "5"
+
+# GPU Detection
+wmi = { version = "0.5", features = ["serde"] }
+sysinfo = { version = "0.30", features = ["serde"] }
+
+# Image Processing
+image = { version = "0.24", features = ["png", "jpeg", "bmp", "tiff", "ico"] }
+
+# Random
+rand = "0.8"
+rand_chacha = "0.3"
+
+# Time
+chrono = { version = "0.4", features = ["serde"] }
+time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
+
+# Tauri (Launcher)
+tauri = { version = "2.0", features = ["tracing"] }
+tauri-plugin-shell = "2.0"
+tauri-plugin-fs = "2.0"
+tauri-plugin-dialog = "2.0"
+tauri-plugin-clipboard-manager = "2.0"
+tauri-plugin-process = "2.0"
+tauri-plugin-http = "2.0"
+tauri-plugin-notification = "2.0"
+tauri-plugin-updater = "2.0"
+
+# Networking
+reqwest = { version = "0.12", features = ["json", "rustls-tls", "blocking", "gzip", "brotli", "cookies"] }
+url = "2.5"
+
+# Testing
+proptest = "1.0"
+mockall = "0.12"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+unused_variables = "warn"
+unused_imports = "warn"
+dead_code = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+correctness = "warn"
+suspicious = "warn"
+complexity = "warn"
+perf = "warn"
+style = "warn"
+pedantic = "allow"
+nursery = "allow"
+cargo = "allow"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+opt-level = 3
+debug = false
+incremental = false
+overflow-checks = false
+rpath = false
+
+[profile.release-pgo]
+inherits = "release"
+debug = true
+
+[profile.bench]
+inherits = "release"
+debug = true

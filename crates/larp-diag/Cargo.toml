@@ -1,0 +1,24 @@
+[package]
+name = "larp-diag"
+version = { workspace = true }
+edition = "2021"
+description = "Diagnostics: zip-logs, hitch detection, GPU crash learning, shader prewarm"
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+larp-core = { path = "../larp-core" }
+larp-platform = { path = "../larp-platform" }
+windows = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+walkdir = { workspace = true }
+zip = { workspace = true }
+flate2 = { workspace = true }
+sysinfo = { workspace = true }
+chrono = { workspace = true }
+parking_lot = "0.12"

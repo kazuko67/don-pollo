@@ -1,0 +1,29 @@
+[package]
+name = "larp-launcher"
+version = { workspace = true }
+edition = "2021"
+description = "Don Pollo Launcher (Tauri)"
+
+[lib]
+name = "larp_launcher"
+path = "src/lib.rs"
+
+[[bin]]
+name = "don-pollo-launcher"
+path = "src/main.rs"
+
+[dependencies]
+tauri = { workspace = true }
+tauri-plugin-dialog = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sysinfo = { workspace = true }
+parking_lot = "0.12"
+walkdir = "2"
+zip = "0.6"
+chrono = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }

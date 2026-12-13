@@ -1,0 +1,53 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Tauri / Launcher
+/launcher/target/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Distribution
+/dist/
+*.zip
+*.msi
+*.exe
+*.pdb
+
+# Runtimes (descargados)
+/dlss/
+/fsr/
+/xess/
+/streamline/
+/mfg/
+/D3D12/
+/SDL3/
+
+# Shader cache (generado)
+/shader-replace/
+
+# Configuración local
+*.local.toml
+.env
+.env.local
+
+# Artefactos de test
+coverage/
+*.profdata
+target/pgo-data/
+
+# Paquete generado
+/Don-Pollo-Complete/

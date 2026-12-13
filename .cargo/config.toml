@@ -1,0 +1,45 @@
+[build]
+# Target x86-64-v3 (AVX2+ baseline: Haswell 2013 / Excavator 2015+)
+rustflags = [
+    "-C", "target-cpu=x86-64-v3",
+    "-C", "link-arg=/OPT:REF",
+    "-C", "link-arg=/OPT:ICF",
+    "-C", "link-arg=/LTCG",
+    "-C", "link-arg=/NXCOMPAT",
+    "-C", "link-arg=/DYNAMICBASE",
+    "-C", "link-arg=/HIGHENTROPYVA",
+]
+
+[target.x86_64-pc-windows-msvc]
+# Use default MSVC linker (link.exe) - requires Visual Studio Build Tools with C++ workload
+rustflags = [
+    "-C", "link-arg=/OPT:REF",
+    "-C", "link-arg=/OPT:ICF",
+    "-C", "link-arg=/LTCG",
+]
+
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = [
+    "-C", "link-arg=-fuse-ld=lld",
+    "-C", "link-arg=-Wl,--icf=all",
+    "-C", "link-arg=-Wl,-O3",
+]
+
+[env]
+# Force AVX2 baseline via build.rustflags
+
+[net]
+git-fetch-with-cli = true
+
+[registry]
+global-credential-providers = ["cargo:token"]
+
+[alias]
+check-all = "check --workspace --all-targets"
+test-all = "test --workspace"
+bench-all = "bench --workspace"
+build-release = "build --workspace --profile release"
+build-pgo = "build --workspace --profile release-pgo"
+clippy-all = "clippy --workspace --all-targets -- -D warnings"
+fmt-all = "fmt --all --check"

@@ -1,0 +1,23 @@
+[package]
+name = "don-pollo"
+version = { workspace = true }
+edition = "2021"
+description = "Don Pollo - Main entry point binary"
+
+[[bin]]
+name = "don-pollo"
+path = "src/main.rs"
+
+[[bin]]
+name = "don-pollo-diag"
+path = "src/diag.rs"
+
+[dependencies]
+larp-runtime = { path = "../larp-runtime" }
+clap = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+color-eyre = { workspace = true }
