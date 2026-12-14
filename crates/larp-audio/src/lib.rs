@@ -42,10 +42,6 @@ impl Default for AudioConfig {
 /// Audio manager
 pub struct AudioManager {
     config: AudioConfig,
-    mmcss: mmcss::MmcssManager,
-    xma_decoder: xma_decoder::XmaDecoder,
-    opus_decoder: opus_decoder::OpusDecoder,
-    buffer_pool: buffer_pool::BufferPool,
     driver_cache: Option<driver_cache::DriverCache>,
     audio_tx: mpsc::Sender<AudioCommand>,
 }
@@ -60,23 +56,52 @@ pub enum AudioCommand {
 
 impl AudioManager {
     pub fn new(config: &AudioConfig) -> Result<Self> {
-        let mmcss = mmcss::MmcssManager::new(config.enable_pro_audio)?;
-        let xma_decoder = xma_decoder::XmaDecoder::new(config.lead_buffer_ms)?;
-        let opus_decoder = opus_decoder::OpusDecoder::new()?;
-        let buffer_pool = buffer_pool::BufferPool::new(config.pool_size);
         let driver_cache = if config.enable_driver_cache {
             Some(driver_cache::DriverCache::new()?)
         } else { None };
         
         let (tx, mut rx) = mpsc::channel(128);
+        let enable_pro_audio = config.enable_pro_audio;
+        let lead_buffer_ms = config.lead_buffer_ms;
         
-        // Spawn audio thread with MMCSS Pro Audio priority
+        // Spawn audio thread with MMCSS Pro Audio priority. MMCSS registers a
+        // task against the calling thread, so the manager must be created and
+        // dropped inside the audio thread itself (HANDLE is not Send).
         std::thread::Builder::new()
             .name("larp-audio".into())
             .spawn(move || {
-                mmcss.set_thread_priority();
-                // Set MXCSR FTZ+DAZ
-                unsafe { x86_64::registers::mxcsr::write(x86_64::registers::mxcsr::read() | 0x8040); }
+                let mmcss = match mmcss::MmcssManager::new(enable_pro_audio) {
+                    Ok(manager) => Some(manager),
+                    Err(e) => {
+                        eprintln!("larp-audio: MMCSS unavailable: {e}");
+                        None
+                    }
+                };
+                if let Some(manager) = &mmcss {
+                    manager.set_thread_priority();
+                }
+
+                let mut xma_decoder = match xma_decoder::XmaDecoder::new(lead_buffer_ms) {
+                    Ok(decoder) => decoder,
+                    Err(e) => {
+                        eprintln!("larp-audio: XMA decoder init failed: {e}");
+                        return;
+                    }
+                };
+                let mut opus_decoder = match opus_decoder::OpusDecoder::new() {
+                    Ok(decoder) => decoder,
+                    Err(e) => {
+                        eprintln!("larp-audio: Opus decoder init failed: {e}");
+                        return;
+                    }
+                };
+
+                // Set MXCSR FTZ+DAZ (flush denormals to zero)
+                #[cfg(target_arch = "x86_64")]
+                unsafe {
+                    use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
+                    _mm_setcsr(_mm_getcsr() | 0x8040);
+                }
                 
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                 rt.block_on(async move {
@@ -102,10 +127,6 @@ impl AudioManager {
         
         Ok(Self {
             config: config.clone(),
-            mmcss,
-            xma_decoder,
-            opus_decoder,
-            buffer_pool,
             driver_cache,
             audio_tx: tx,
         })

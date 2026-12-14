@@ -12,7 +12,7 @@ pub struct DualSenseManager {
     hid_api: HidApi,
     device: Option<Arc<Mutex<hidapi::HidDevice>>>,
     config: DualSenseConfig,
-    state: Mutex<DualSenseState>,
+    state: Arc<Mutex<DualSenseState>>,
     rumble_thread: Option<thread::JoinHandle<()>>,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -30,6 +30,16 @@ struct DualSenseState {
     touchpad: Option<(u16, u16)>,
     gyro: Option<(i16, i16, i16)>,
     accel: Option<(i16, i16, i16)>,
+    weak_magnitude: u8,
+    strong_magnitude: u8,
+    lightbar_r: u8,
+    lightbar_g: u8,
+    lightbar_b: u8,
+    l2_mode: u8,
+    l2_force: u8,
+    r2_mode: u8,
+    r2_force: u8,
+    player_led: u8,
 }
 
 /// DualSense HID constants
@@ -73,7 +83,7 @@ impl DualSenseManager {
             hid_api,
             device: None,
             config: config.clone(),
-            state: Mutex::new(DualSenseState::default()),
+            state: Arc::new(Mutex::new(DualSenseState::default())),
             rumble_thread: None,
             shutdown,
         };
@@ -83,26 +93,29 @@ impl DualSenseManager {
 
     /// Connect to first available DualSense/DS4
     pub fn connect(&mut self) -> Result<bool> {
+        let mut opened: Option<(hidapi::HidDevice, String)> = None;
         for device_info in self.hid_api.device_list() {
-            let is_controller = match (device_info.vendor_id(), device_info.product_id()) {
-                (VENDOR_ID_SONY, PRODUCT_ID_DUALSENSE) => true,
-                (VENDOR_ID_SONY, PRODUCT_ID_DUALSENSE_EDGE) => true,
-                (VENDOR_ID_SONY, PRODUCT_ID_DUALSHOCK4) => true,
-                (VENDOR_ID_SONY, PRODUCT_ID_DUALSHOCK4_V2) => true,
-                _ => false,
-            };
-            
+            let is_controller = matches!(
+                (device_info.vendor_id(), device_info.product_id()),
+                (VENDOR_ID_SONY, PRODUCT_ID_DUALSENSE)
+                    | (VENDOR_ID_SONY, PRODUCT_ID_DUALSENSE_EDGE)
+                    | (VENDOR_ID_SONY, PRODUCT_ID_DUALSHOCK4)
+                    | (VENDOR_ID_SONY, PRODUCT_ID_DUALSHOCK4_V2)
+            );
             if is_controller {
                 let device = device_info.open_device(&self.hid_api)?;
                 // Set non-blocking
                 device.set_blocking_mode(false)?;
-                self.device = Some(Arc::new(Mutex::new(device)));
-                self.start_rumble_thread();
-                
-                self.state.lock().unwrap().connected = true;
-                tracing::info!("DualSense connected: {:?}", device_info.product_string());
-                return Ok(true);
+                opened = Some((device, format!("{:?}", device_info.product_string())));
+                break;
             }
+        }
+        if let Some((device, name)) = opened {
+            self.device = Some(Arc::new(Mutex::new(device)));
+            self.start_rumble_thread();
+            self.state.lock().unwrap().connected = true;
+            tracing::info!("DualSense connected: {}", name);
+            return Ok(true);
         }
         Ok(false)
     }
@@ -111,21 +124,22 @@ impl DualSenseManager {
         let device = self.device.clone().unwrap();
         let shutdown = self.shutdown.clone();
         let config = self.config.clone();
+        let state = self.state.clone();
         
         let handle = thread::spawn(move || {
-            let mut rumble_state = RumbleState::default();
-            
             while !shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                 // Read input report
                 let mut buf = [0u8; 64];
                 if let Ok(size) = device.lock().unwrap().read(&mut buf) {
                     if size > 0 {
-                        Self::parse_input_report(&buf[..size], &mut rumble_state);
+                        Self::parse_input_report(&buf[..size], &mut state.lock().unwrap());
                     }
                 }
                 
-                // Write output report (rumble, lightbar, triggers)
-                Self::write_output_report(&device, &rumble_state, &config);
+                // Write output report (rumble, lightbar, triggers) from the
+                // shared state so setters take effect on the wire.
+                let snapshot = state.lock().unwrap().clone();
+                Self::write_output_report(&device, &snapshot, &config);
                 
                 thread::sleep(Duration::from_millis(4)); // ~250Hz
             }
@@ -134,7 +148,7 @@ impl DualSenseManager {
         self.rumble_thread = Some(handle);
     }
 
-    fn parse_input_report(data: &[u8], state: &mut RumbleState) {
+    fn parse_input_report(data: &[u8], state: &mut DualSenseState) {
         if data.len() < 64 { return; }
         if data[0] != REPORT_ID_INPUT { return; }
         
@@ -142,22 +156,20 @@ impl DualSenseManager {
         let buttons = u32::from_le_bytes([data[8], data[9], data[10], data[11]]);
         state.buttons = buttons;
         
-        // Parse sticks (bytes 1-6)
-        state.lx = data[1] as i16 - 128;
-        state.ly = data[2] as i16 - 128;
-        state.rx = data[3] as i16 - 128;
-        state.ry = data[4] as i16 - 128;
+        // Parse sticks (bytes 1-4)
+        state.left_stick = (data[1] as i16 - 128, data[2] as i16 - 128);
+        state.right_stick = (data[3] as i16 - 128, data[4] as i16 - 128);
         
         // Parse triggers (bytes 5-6)
-        state.l2 = data[5];
-        state.r2 = data[6];
+        state.left_trigger = data[5];
+        state.right_trigger = data[6];
         
         // Battery (byte 54)
         state.battery = data[54] & 0x0F;
         state.charging = (data[54] & 0x10) != 0;
     }
 
-    fn write_output_report(device: &Arc<Mutex<hidapi::HidDevice>>, state: &RumbleState, config: &DualSenseConfig) {
+    fn write_output_report(device: &Arc<Mutex<hidapi::HidDevice>>, state: &DualSenseState, config: &DualSenseConfig) {
         let mut buf = [0u8; 48];
         buf[0] = REPORT_ID_OUTPUT;
         
@@ -280,23 +292,3 @@ impl Drop for DualSenseManager {
     }
 }
 
-/// Internal rumble state for output thread
-#[derive(Default)]
-struct RumbleState {
-    buttons: u32,
-    lx: i16, ly: i16,
-    rx: i16, ry: i16,
-    l2: u8, r2: u8,
-    battery: u8,
-    charging: bool,
-    weak_magnitude: u8,
-    strong_magnitude: u8,
-    lightbar_r: u8,
-    lightbar_g: u8,
-    lightbar_b: u8,
-    l2_mode: u8,
-    l2_force: u8,
-    r2_mode: u8,
-    r2_force: u8,
-    player_led: u8,
-}

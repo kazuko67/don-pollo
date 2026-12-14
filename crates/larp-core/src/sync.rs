@@ -2,7 +2,6 @@
 
 use crate::device::Device;
 use anyhow::Result;
-use d3d12::*;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;

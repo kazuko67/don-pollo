@@ -6,10 +6,9 @@ use crate::device::Device;
 use crate::vram::VramManager;
 use crate::stubs::*;
 use anyhow::Result;
-use d3d12::*;
-use windows::Win32::Graphics::Direct3D12::{
+use crate::stubs::{
     ID3D12Device10, ID3D12StateObject, ID3D12StateObjectProperties,
-    ID3D12GraphicsCommandList7, ID3D12Resource,
+    ID3D12Resource,
     D3D12_STATE_OBJECT_TYPE, D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,
     D3D12_STATE_OBJECT_DESC, D3D12_STATE_SUBOBJECT, D3D12_STATE_SUBOBJECT_TYPE,
     D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP,
@@ -36,13 +35,12 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_ELEMENTS_LAYOUT, D3D12_ELEMENTS_LAYOUT_ARRAY,
     D3D12_RAYTRACING_INSTANCE_DESC, D3D12_RAYTRACING_INSTANCE_FLAGS,
     D3D12_DISPATCH_RAYS_DESC,
-    D3D12_GPU_VIRTUAL_ADDRESS, D3D12_GPU_VIRTUAL_ADDRESS_RANGE,
-    D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE,
+    D3D12_GPU_VIRTUAL_ADDRESS, D3D12_GPU_VIRTUAL_ADDRESS_RANGE, D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE,
     D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES,
     D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT,
     ID3D12GraphicsCommandList7,
+    DXGI_FORMAT,
 };
-use windows::Win32::Graphics::Dxgi::{DXGI_FORMAT};
 use windows::Win32::Foundation::*;
 use windows_core::{Interface, PCWSTR};
 use std::sync::{Arc, Mutex};
@@ -84,6 +82,7 @@ pub struct GPUBuffer {
 }
 
 /// Bottom-Level Acceleration Structure (BLAS)
+#[derive(Clone)]
 pub struct BottomLevelAS {
     pub resource: ID3D12Resource,
     pub gpu_address: u64,
@@ -93,6 +92,7 @@ pub struct BottomLevelAS {
 }
 
 /// Top-Level Acceleration Structure (TLAS)
+#[derive(Clone)]
 pub struct TopLevelAS {
     pub resource: ID3D12Resource,
     pub gpu_address: u64,
@@ -132,13 +132,16 @@ struct ASBuildJob {
     response: crossbeam::channel::Sender<Result<ASBuildResult>>,
 }
 
+#[derive(Clone)]
 struct ASBuildResult {
     id: u64,
     blas: Option<BottomLevelAS>,
     tlas: Option<TopLevelAS>,
 }
 
-#[derive(Debug, Clone)]
+// `D3D12_RAYTRACING_GEOMETRY_DESC` does not implement Debug, so this type
+// cannot derive it either.
+#[derive(Clone)]
 enum ASBuildDesc {
     BLAS {
         geometries: Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
@@ -183,7 +186,11 @@ impl RayTracingManager {
             });
         }
 
-        let (tx, rx) = crossbeam::channel::unbounded();
+        // Two channels: jobs go to the worker, results come back to the
+        // manager. Using one channel for both would feed built AS objects back
+        // into the job queue.
+        let (job_tx, job_rx) = crossbeam::channel::unbounded::<ASBuildJob>();
+        let (result_tx, result_rx) = crossbeam::channel::unbounded::<ASBuildResult>();
         
         // Spawn AS build thread
         let device_clone = device.clone();
@@ -191,7 +198,7 @@ impl RayTracingManager {
         std::thread::Builder::new()
             .name("rt-as-builder".into())
             .spawn(move || {
-                Self::as_build_worker(device_clone, vram_clone, rx);
+                Self::as_build_worker(device_clone, vram_clone, job_rx, result_tx);
             })?;
 
         let mut stats = RTStats::default();
@@ -207,8 +214,8 @@ impl RayTracingManager {
             blas_cache: RwLock::new(HashMap::new()),
             tlas_cache: RwLock::new(HashMap::new()),
             shader_tables: RwLock::new(HashMap::new()),
-            build_queue: tx,
-            build_results: rx,
+            build_queue: job_tx,
+            build_results: result_rx,
             stats: Mutex::new(stats),
         })
     }
@@ -217,6 +224,7 @@ impl RayTracingManager {
         device: Arc<Device>,
         vram: Arc<VramManager>,
         rx: crossbeam::channel::Receiver<ASBuildJob>,
+        results: crossbeam::channel::Sender<ASBuildResult>,
     ) {
         while let Ok(job) = rx.recv() {
             let result = match job.desc {
@@ -229,6 +237,11 @@ impl RayTracingManager {
                         .map(|tlas| ASBuildResult { id: job.id, blas: None, tlas: Some(tlas) })
                 }
             };
+            // The job's response channel is what the submitter awaits; mirror
+            // successful builds into the manager-wide result stream.
+            if let Ok(built) = &result {
+                results.send(built.clone()).ok();
+            }
             job.response.send(result).ok();
         }
     }
@@ -241,7 +254,7 @@ impl RayTracingManager {
         mut flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS,
     ) -> Result<BottomLevelAS> {
         // VODKA optimization: Add PREFER_FAST_TRACE for dynamic geometry
-        if geometries.iter().any(|g| g.Flags & D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION.0 != 0) {
+        if geometries.iter().any(|g| (g.Flags & D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION).0 != 0) {
             flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
         }
         
@@ -418,11 +431,8 @@ impl RayTracingManager {
             pSubobjects: subobjects.as_ptr(),
         };
         
-        let mut pso: Option<ID3D12StateObject> = None;
-        unsafe {
-            self.device.device.CreateStateObject(&state_object_desc, &mut pso)?
-        };
-        let pso = pso.ok_or_else(|| anyhow::anyhow!("CreateStateObject returned None"))?;
+        let pso: ID3D12StateObject =
+            unsafe { self.device.device.CreateStateObject(&state_object_desc)? };
         
         // Get shader identifiers
         let props: ID3D12StateObjectProperties = pso.cast()?;
@@ -482,17 +492,17 @@ impl RayTracingManager {
             MissShaderTable: D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE {
                 StartAddress: sbt.miss.gpu_address,
                 SizeInBytes: sbt.miss.size,
-                StrideInBytes: sbt.stride,
+                StrideInBytes: sbt.stride as u64,
             },
             HitGroupTable: D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE {
                 StartAddress: sbt.hit_groups.gpu_address,
                 SizeInBytes: sbt.hit_groups.size,
-                StrideInBytes: sbt.stride,
+                StrideInBytes: sbt.stride as u64,
             },
             CallableShaderTable: D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE {
                 StartAddress: sbt.callable.gpu_address,
                 SizeInBytes: sbt.callable.size,
-                StrideInBytes: sbt.stride,
+                StrideInBytes: sbt.stride as u64,
             },
             Width: width,
             Height: height,

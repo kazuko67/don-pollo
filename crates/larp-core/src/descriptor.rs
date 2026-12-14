@@ -3,7 +3,6 @@
 use crate::device::Device;
 use crate::stubs::*;
 use anyhow::Result;
-use d3d12::*;
 use windows::Win32::Graphics::Direct3D12::{
     ID3D12Device10, ID3D12DescriptorHeap,
     D3D12_DESCRIPTOR_HEAP_TYPE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -46,25 +45,10 @@ impl From<DescriptorHeapType> for D3D12_DESCRIPTOR_HEAP_TYPE {
     }
 }
 
-/// Descriptor heap sizes (VODKA: 1M CBV/SRV/UAV)
-#[derive(Debug, Clone)]
-pub struct DescriptorHeapSizes {
-    pub cbv_srv_uav: usize,
-    pub sampler: usize,
-    pub rtv: usize,
-    pub dsv: usize,
-}
-
-impl Default for DescriptorHeapSizes {
-    fn default() -> Self {
-        Self {
-            cbv_srv_uav: 1_000_000,  // VODKA: 1M descriptors
-            sampler: 2048,
-            rtv: 1024,
-            dsv: 1024,
-        }
-    }
-}
+// Single source of truth: the crate-level `DescriptorHeapSizes` defined in
+// lib.rs. Having a second, structurally identical type here caused
+// `CoreConfig::descriptor_heap_size` to be rejected by `DescriptorManager::new`.
+pub use crate::DescriptorHeapSizes;
 
 /// Descriptor heap with lock-free allocation
 struct DescriptorHeapInner {
@@ -97,9 +81,7 @@ impl DescriptorHeapInner {
             NodeMask: 1,
         };
         
-        let mut heap: Option<ID3D12DescriptorHeap> = None;
-        unsafe { device.device.CreateDescriptorHeap(&desc, &mut heap)? };
-        let heap = heap.ok_or_else(|| anyhow::anyhow!("CreateDescriptorHeap returned None"))?;
+        let heap: ID3D12DescriptorHeap = unsafe { device.device.CreateDescriptorHeap(&desc)? };
         
         let descriptor_size = unsafe { device.device.GetDescriptorHandleIncrementSize(heap_type.into()) };
         let cpu_start = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
@@ -231,7 +213,7 @@ struct TransientAllocator {
     allocations_this_frame: u32,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct DescriptorStats {
     total_allocated: HashMap<DescriptorHeapType, u64>,
     total_freed: HashMap<DescriptorHeapType, u64>,
@@ -284,7 +266,7 @@ impl DescriptorManager {
                             cpu_handle: heap.cpu_handle(index),
                             gpu_handle: heap.gpu_handle(index),
                         };
-                        self.stats.lock().unwrap().total_allocated
+                        self.stats.lock().total_allocated
                             .entry(heap_type).and_modify(|c| *c += 1).or_insert(1);
                         return Ok(handle);
                     }
@@ -355,7 +337,7 @@ impl DescriptorManager {
         if let Some(heap_vec) = heaps.get(&handle.heap_type) {
             if let Some(heap) = heap_vec.first() {
                 heap.free(handle.index);
-                self.stats.lock().unwrap().total_freed
+                self.stats.lock().total_freed
                     .entry(handle.heap_type).and_modify(|c| *c += 1).or_insert(1);
             }
         }
@@ -404,7 +386,7 @@ impl DescriptorManager {
         let heap = Arc::new(DescriptorHeapInner::new(&self.device, heap_type, new_size as u32)?);
         self.heaps.write().entry(heap_type).or_default().push(heap);
         
-        self.stats.lock().unwrap().heap_count
+        self.stats.lock().heap_count
             .entry(heap_type).and_modify(|c| *c += 1).or_insert(1);
         
         info!("Grew {:?} descriptor heap (new size: {})", heap_type, new_size);
@@ -412,7 +394,7 @@ impl DescriptorManager {
     }
 
     pub fn stats(&self) -> DescriptorStats {
-        self.stats.lock().unwrap().clone()
+        (*self.stats.lock()).clone()
     }
 }
 

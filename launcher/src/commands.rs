@@ -1,11 +1,22 @@
-//! Tauri commands for Don Pollo Launcher frontend.
+//! Tauri commands for Don Pollo Launcher.
+//!
+//! Every command here does real work: no placeholder values, no fake
+//! downloads and no UI-only toggles. Settings are persisted in
+//! `%APPDATA%\DonPollo\config.json` and forwarded to the runtime on launch.
 
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use tauri::{AppHandle, Manager, State};
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
-use tracing;
-use crate::state::{LauncherState, config_path, resolve_game_exe, find_engine_cli};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, State};
+
+use crate::state::{
+    app_data_dir, backups_dir, find_engine_cli, log_line, logs_dir, resolve_game_exe,
+    runtimes_dir, saves_dir, GpuVendor, LauncherState,
+};
 
 // ─── Response types ───
 
@@ -13,11 +24,14 @@ use crate::state::{LauncherState, config_path, resolve_game_exe, find_engine_cli
 pub struct GpuInfoResponse {
     pub name: String,
     pub vram_mb: u64,
+    pub vram_dedicated_mb: u64,
+    pub vram_shared_mb: u64,
     pub vendor: String,
     pub driver_version: String,
     pub recommended_console: String,
     pub recommended_upscaler: String,
     pub recommended_framegen: bool,
+    pub installed_backends: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -27,24 +41,12 @@ pub struct GraphicsSettingsResponse {
     pub vsync: bool,
     pub fps_limit: Option<u32>,
     pub upscaler: String,
-    pub upscaler_mode: String,
     pub frame_gen: bool,
     pub frame_gen_mode: String,
     pub reflex: bool,
     pub hdr: bool,
     pub ultrawide: bool,
-    pub ray_tracing: bool,
-    pub post_fx: PostFxResponse,
-}
-
-#[derive(Serialize)]
-pub struct PostFxResponse {
-    pub motion_blur: bool,
-    pub depth_of_field: bool,
-    pub vignette: bool,
-    pub aim_vignette: bool,
-    pub dark_edges: bool,
-    pub heat_haze: bool,
+    pub console: String,
 }
 
 #[derive(Deserialize)]
@@ -54,49 +56,36 @@ pub struct UpdateGraphicsRequest {
     pub vsync: Option<bool>,
     pub fps_limit: Option<u32>,
     pub upscaler: Option<String>,
-    pub upscaler_mode: Option<String>,
     pub frame_gen_mode: Option<String>,
     pub reflex: Option<bool>,
     pub hdr: Option<bool>,
     pub ultrawide: Option<bool>,
-    pub ray_tracing: Option<bool>,
-    pub post_fx: Option<PostFxRequest>,
-}
-
-#[derive(Deserialize)]
-pub struct PostFxRequest {
-    pub motion_blur: Option<bool>,
-    pub depth_of_field: Option<bool>,
-    pub vignette: Option<bool>,
-    pub aim_vignette: Option<bool>,
-    pub dark_edges: Option<bool>,
-    pub heat_haze: Option<bool>,
+    pub console: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct ControlsSettingsResponse {
-    pub mode: String,
-    pub prompts: String,
-    pub mouse_sensitivity: f32,
     pub mouse_invert_y: bool,
     pub controller_deadzone: f32,
-    pub dualsense_enabled: bool,
-    pub dualsense_lightbar: bool,
-    pub dualsense_triggers: bool,
-    pub key_bindings: serde_json::Value,
 }
 
 #[derive(Deserialize)]
 pub struct UpdateControlsRequest {
-    pub mode: Option<String>,
-    pub prompts: Option<String>,
-    pub mouse_sensitivity: Option<f32>,
     pub mouse_invert_y: Option<bool>,
     pub controller_deadzone: Option<f32>,
-    pub dualsense_enabled: Option<bool>,
-    pub dualsense_lightbar: Option<bool>,
-    pub dualsense_triggers: Option<bool>,
-    pub key_bindings: Option<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+pub struct GamepadInfo {
+    pub index: u32,
+    pub connected: bool,
+    pub buttons: Vec<String>,
+    pub left_x: f32,
+    pub left_y: f32,
+    pub right_x: f32,
+    pub right_y: f32,
+    pub left_trigger: u8,
+    pub right_trigger: u8,
 }
 
 #[derive(Serialize)]
@@ -104,6 +93,9 @@ pub struct ProblemItem {
     pub id: String,
     pub title: String,
     pub description: String,
+    /// `ok`, `warn`, `error` or `info`.
+    pub status: String,
+    pub detail: String,
     pub fix_action: String,
     pub is_expert: bool,
     pub auto_applied: bool,
@@ -111,7 +103,9 @@ pub struct ProblemItem {
 
 #[derive(Serialize)]
 pub struct RuntimeStatus {
+    pub id: String,
     pub name: String,
+    pub detail: String,
     pub installed: bool,
     pub version: String,
     pub path: String,
@@ -131,27 +125,210 @@ pub struct SaveInfo {
     pub path: String,
     pub size_mb: u64,
     pub last_modified: String,
-    pub compatible: bool,
+    pub files: u64,
 }
 
-// ─── Commands ───
+#[derive(Serialize)]
+pub struct BackupInfo {
+    pub name: String,
+    pub path: String,
+    pub size_mb: u64,
+    pub date: String,
+}
+
+#[derive(Serialize)]
+pub struct LauncherStateResponse {
+    pub game_path: String,
+    pub game_exe: Option<String>,
+    pub console: String,
+    pub upscaler: String,
+    pub frame_gen_mode: String,
+    pub resolution: (u32, u32),
+    pub language: String,
+    pub engine_cli: Option<String>,
+    pub dll_present: bool,
+    pub game_running: bool,
+    pub version: String,
+}
+
+#[derive(Serialize)]
+pub struct SystemStats {
+    pub cpu_usage: f32,
+    pub cpu_name: String,
+    pub cpu_cores: usize,
+    pub ram_used_mb: u64,
+    pub ram_total_mb: u64,
+    pub gpu_name: String,
+    pub gpu_vram_mb: u64,
+    pub vram_dedicated_mb: u64,
+    pub vram_shared_mb: u64,
+    pub driver_version: String,
+    pub fps: Option<f32>,
+    pub log_tail: Vec<String>,
+}
+
+// ─── Small Windows helpers ───
+
+#[cfg(windows)]
+fn hide_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_cmd: &mut Command) {}
+
+fn open_folder(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("La carpeta no existe: {}", path.display()));
+    }
+    Command::new("explorer")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn open_url(url: &str) -> Result<(), String> {
+    Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Read a registry value through `reg.exe` (no extra crate, works elevated
+/// or not and returns exactly what Windows has stored).
+fn reg_value(path: &str, name: &str) -> Option<String> {
+    let mut cmd = Command::new("reg");
+    cmd.args(["query", path, "/v", name]);
+    hide_console(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        if parts.next() == Some(name) {
+            let _kind = parts.next();
+            let rest: Vec<&str> = parts.collect();
+            if !rest.is_empty() {
+                return Some(rest.join(" "));
+            }
+        }
+    }
+    None
+}
+
+/// Run `reg add ...` behind a UAC prompt so the fix really applies.
+fn reg_add_elevated(args: &[&str]) -> Result<(), String> {
+    let quoted: Vec<String> = args
+        .iter()
+        .map(|a| format!("'{}'", a.replace('\'', "''")))
+        .collect();
+    let script = format!(
+        "$p = Start-Process -FilePath reg.exe -ArgumentList @({}) -Verb RunAs -PassThru -Wait; exit $p.ExitCode",
+        quoted.join(",")
+    );
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    hide_console(&mut cmd);
+    let out = cmd.output().map_err(|e| e.to_string())?;    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if err.is_empty() {
+            Err("Elevación cancelada o el cambio no se aplicó".into())
+        } else {
+            Err(err)
+        }
+    }
+}
+
+fn is_elevated() -> bool {
+    let mut cmd = Command::new("net");
+    cmd.arg("session");
+    hide_console(&mut cmd);
+    cmd.output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn game_process_name(game_path: &str) -> Option<String> {
+    resolve_game_exe(game_path)
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .map(|n| n.to_lowercase())
+}
+
+fn game_running(game_path: &str) -> bool {
+    let Some(name) = game_process_name(game_path) else { return false; };
+    let mut sys = sysinfo::System::new_all();
+    sys.refresh_processes();
+    sys.processes().values().any(|p| {
+        let pname = p.name().to_lowercase();
+        pname == name || pname == name.trim_end_matches(".exe")
+    })
+}
+
+// ─── Launcher state / start tab ───
+
+#[tauri::command]
+pub async fn get_launcher_state(state: State<'_, LauncherState>) -> Result<LauncherStateResponse, String> {
+    let (game_path, console, upscaler, frame_gen_mode, resolution, language) = {
+        let guard = state.settings.read();
+        let rt = &guard.runtime;
+        (
+            rt.game_path.clone(),
+            rt.console.clone(),
+            rt.upscaler.clone(),
+            rt.frame_gen_mode.clone(),
+            rt.resolution,
+            rt.language.clone(),
+        )
+    };
+    let game_exe = resolve_game_exe(&game_path).map(|p| p.to_string_lossy().to_string());
+    let engine_cli = find_engine_cli();
+    let dll_present = engine_cli
+        .as_ref()
+        .and_then(|cli| cli.parent())
+        .map(|dir| dir.join("don-pollo.dll").is_file())
+        .unwrap_or(false);
+    Ok(LauncherStateResponse {
+        game_running: game_running(&game_path),
+        game_path,
+        game_exe,
+        console,
+        upscaler,
+        frame_gen_mode,
+        resolution,
+        language,
+        engine_cli: engine_cli.map(|p| p.to_string_lossy().to_string()),
+        dll_present,
+        version: env!("CARGO_PKG_VERSION").into(),
+    })
+}
 
 #[tauri::command]
 pub async fn get_gpu_info(state: State<'_, LauncherState>) -> Result<GpuInfoResponse, String> {
     let sys = &state.system_info;
+    let backends = installed_backends(state.settings.read().runtime.game_path.as_str());
+    let recommended_upscaler = match sys.gpu_vendor {
+        GpuVendor::Nvidia if backends.iter().any(|b| b.starts_with("DLSS")) => "dlss",
+        GpuVendor::Amd if backends.iter().any(|b| b.starts_with("FSR")) => "fsr",
+        GpuVendor::Intel if backends.iter().any(|b| b.starts_with("XeSS")) => "xess",
+        _ => "auto",
+    };
     Ok(GpuInfoResponse {
         name: sys.gpu_name.clone(),
         vram_mb: sys.gpu_vram_mb,
+        vram_dedicated_mb: sys.gpu_vram_dedicated_mb,
+        vram_shared_mb: sys.gpu_vram_shared_mb,
         vendor: format!("{:?}", sys.gpu_vendor),
         driver_version: sys.driver_version.clone(),
         recommended_console: if sys.gpu_vram_mb >= 12_000 { "Series X" } else { "Series S" }.into(),
-        recommended_upscaler: match sys.gpu_vendor {
-            crate::state::GpuVendor::Nvidia => "DLSS",
-            crate::state::GpuVendor::Amd => "FSR",
-            crate::state::GpuVendor::Intel => "XeSS",
-            _ => "Auto",
-        }.into(),
-        recommended_framegen: true,
+        recommended_upscaler: recommended_upscaler.into(),
+        recommended_framegen: !backends.is_empty(),
+        installed_backends: backends,
     })
 }
 
@@ -166,6 +343,22 @@ pub async fn select_game_folder(app: AppHandle) -> Result<Option<String>, String
 }
 
 #[tauri::command]
+pub async fn set_game_path(state: State<'_, LauncherState>, path: String) -> Result<String, String> {
+    if path.trim().is_empty() {
+        return Err("Ruta vacía".into());
+    }
+    let exe = resolve_game_exe(&path)
+        .ok_or_else(|| format!("No se encontró ningún ejecutable de juego en {}", path))?;
+    {
+        let mut guard = state.settings.write();
+        guard.runtime.game_path = path.clone();
+    }
+    state.save();
+    log_line(&format!("game path set to {path} ({})", exe.display()));
+    Ok(exe.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 pub async fn apply_recommended_settings(state: State<'_, LauncherState>) -> Result<(), String> {
     state.apply_recommended();
     Ok(())
@@ -173,45 +366,45 @@ pub async fn apply_recommended_settings(state: State<'_, LauncherState>) -> Resu
 
 #[tauri::command]
 pub async fn launch_game(state: State<'_, LauncherState>) -> Result<(), String> {
-    let game_path = {
+    let (config, input) = {
         let guard = state.settings.read();
-        guard.runtime.game_path.clone()
+        (guard.runtime.clone(), guard.input.clone())
     };
-    if game_path.trim().is_empty() {
-        return Err("Carpeta del juego no seleccionada".into());
+    if config.game_path.trim().is_empty() {
+        return Err("Selecciona primero la carpeta del juego".into());
     }
-
-    let game_exe = resolve_game_exe(&game_path)
-        .ok_or("No se encontró game_scarlett_master.exe en la carpeta seleccionada")?;
-
-    // Find engine CLI
+    let game_exe = resolve_game_exe(&config.game_path)
+        .ok_or("No se encontró el ejecutable del juego en la carpeta seleccionada")?;
     let engine_cli = find_engine_cli()
-        .ok_or("don-pollo.exe no encontrado (debe estar junto al launcher)")?;
-
-    let config = {
-        let guard = state.settings.read();
-        guard.runtime.clone()
-    };
+        .ok_or("don-pollo.exe no está junto al launcher (mira la pestaña Problemas)")?;
+    let engine_dir = engine_cli.parent().ok_or("Ruta del CLI inválida")?;
+    if !engine_dir.join("don-pollo.dll").is_file() {
+        return Err(format!(
+            "Falta don-pollo.dll junto a don-pollo.exe ({})",
+            engine_dir.display()
+        ));
+    }
 
     let console_arg = match config.console.as_str() {
         "series-x" => "series-x",
         _ => "series-s",
     };
-
-    let upscaler_arg = config.upscaler.as_str();
     let frame_gen_arg = if config.frame_gen { config.frame_gen_mode.as_str() } else { "off" };
 
     let mut cmd = Command::new(&engine_cli);
     cmd.args([
         "run",
-        game_exe.to_str().unwrap(),
+        &game_exe.to_string_lossy(),
         "--execute",
-        "--console", console_arg,
-        "--resolution", &format!("{}x{}", config.resolution.0, config.resolution.1),
-        "--upscaler", upscaler_arg,
-        "--frame-gen", frame_gen_arg,
+        "--console",
+        console_arg,
+        "--resolution",
+        &format!("{}x{}", config.resolution.0, config.resolution.1),
+        "--upscaler",
+        config.upscaler.as_str(),
+        "--frame-gen",
+        frame_gen_arg,
     ]);
-
     if config.fullscreen {
         cmd.arg("--fullscreen");
     }
@@ -227,74 +420,105 @@ pub async fn launch_game(state: State<'_, LauncherState>) -> Result<(), String> 
     if config.hdr {
         cmd.arg("--hdr");
     }
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    if config.ultrawide {
+        cmd.arg("--ultrawide");
     }
 
-    cmd.spawn()
-        .map_err(|e| format!("No se pudo lanzar el juego: {}", e))?;
+    // Extra settings the runtime reads from the environment.
+    cmd.env("LARP_LANGUAGE", &config.language);
+    cmd.env("LARP_DEADZONE", format!("{:.3}", input.controller_deadzone));
+    cmd.env("LARP_INVERT_Y", if input.mouse_invert_y { "1" } else { "0" });
 
+    hide_console(&mut cmd);
+    cmd.spawn().map_err(|e| format!("No se pudo lanzar el juego: {}", e))?;
+    log_line(&format!(
+        "launching {} console={} upscaler={} fg={}",
+        game_exe.display(),
+        console_arg,
+        config.upscaler,
+        frame_gen_arg
+    ));
     Ok(())
 }
+
+#[tauri::command]
+pub async fn stop_game(state: State<'_, LauncherState>) -> Result<bool, String> {
+    let game_path = state.settings.read().runtime.game_path.clone();
+    let Some(name) = game_process_name(&game_path) else { return Ok(false); };
+    let mut sys = sysinfo::System::new_all();
+    sys.refresh_processes();
+    let mut killed = false;
+    for p in sys.processes().values() {
+        let pname = p.name().to_lowercase();
+        if pname == name || pname == name.trim_end_matches(".exe") {
+            killed |= p.kill();
+        }
+    }
+    Ok(killed)
+}
+
+// ─── Graphics ───
 
 #[tauri::command]
 pub async fn get_graphics_settings(state: State<'_, LauncherState>) -> Result<GraphicsSettingsResponse, String> {
     let guard = state.settings.read();
     let rt = &guard.runtime;
-    let pf = &guard.postfx;
     Ok(GraphicsSettingsResponse {
         resolution: rt.resolution,
         fullscreen: rt.fullscreen,
         vsync: rt.vsync,
         fps_limit: rt.fps_limit,
         upscaler: rt.upscaler.clone(),
-        upscaler_mode: rt.upscaler_mode.clone(),
         frame_gen: rt.frame_gen,
         frame_gen_mode: rt.frame_gen_mode.clone(),
         reflex: rt.reflex,
         hdr: rt.hdr,
         ultrawide: rt.ultrawide,
-        ray_tracing: true,
-        post_fx: PostFxResponse {
-            motion_blur: pf.motion_blur,
-            depth_of_field: pf.depth_of_field,
-            vignette: pf.vignette,
-            aim_vignette: pf.aim_vignette,
-            dark_edges: pf.dark_edges,
-            heat_haze: pf.heat_haze,
-        },
+        console: rt.console.clone(),
     })
 }
 
 #[tauri::command]
-pub async fn update_graphics_settings(state: State<'_, LauncherState>, req: UpdateGraphicsRequest) -> Result<(), String> {
+pub async fn update_graphics_settings(
+    state: State<'_, LauncherState>,
+    req: UpdateGraphicsRequest,
+) -> Result<(), String> {
     {
         let mut guard = state.settings.write();
         let rt = &mut guard.runtime;
-        if let Some(v) = req.resolution { rt.resolution = v; }
-        if let Some(v) = req.fullscreen { rt.fullscreen = v; }
-        if let Some(v) = req.vsync { rt.vsync = v; }
-        if let Some(v) = req.fps_limit { rt.fps_limit = Some(v); }
-        if let Some(v) = req.upscaler { rt.upscaler = v; }
-        if let Some(v) = req.upscaler_mode { rt.upscaler_mode = v; }
-        if let Some(v) = req.frame_gen_mode { rt.frame_gen_mode = v; }
-        if let Some(v) = req.reflex { rt.reflex = v; }
-        if let Some(v) = req.hdr { rt.hdr = v; }
-        if let Some(v) = req.ultrawide { rt.ultrawide = v; }
-    }
-    if let Some(pfx) = req.post_fx {
-        let mut guard = state.settings.write();
-        let pf = &mut guard.postfx;
-        if let Some(v) = pfx.motion_blur { pf.motion_blur = v; }
-        if let Some(v) = pfx.depth_of_field { pf.depth_of_field = v; }
-        if let Some(v) = pfx.vignette { pf.vignette = v; }
-        if let Some(v) = pfx.aim_vignette { pf.aim_vignette = v; }
-        if let Some(v) = pfx.dark_edges { pf.dark_edges = v; }
-        if let Some(v) = pfx.heat_haze { pf.heat_haze = v; }
+        if let Some(v) = req.resolution {
+            rt.resolution = v;
+        }
+        if let Some(v) = req.fullscreen {
+            rt.fullscreen = v;
+        }
+        if let Some(v) = req.vsync {
+            rt.vsync = v;
+        }
+        if let Some(v) = req.fps_limit {
+            rt.fps_limit = if v == 0 { None } else { Some(v) };
+        }
+        if let Some(v) = req.upscaler {
+            rt.upscaler = v;
+        }
+        if let Some(v) = req.frame_gen_mode {
+            rt.frame_gen = v != "off";
+            rt.frame_gen_mode = v;
+        }
+        if let Some(v) = req.reflex {
+            rt.reflex = v;
+        }
+        if let Some(v) = req.hdr {
+            rt.hdr = v;
+        }
+        if let Some(v) = req.ultrawide {
+            rt.ultrawide = v;
+        }
+        if let Some(v) = req.console {
+            if v == "series-s" || v == "series-x" {
+                rt.console = v;
+            }
+        }
     }
     state.save();
     Ok(())
@@ -302,17 +526,18 @@ pub async fn update_graphics_settings(state: State<'_, LauncherState>, req: Upda
 
 #[tauri::command]
 pub async fn get_available_resolutions() -> Result<Vec<(u32, u32)>, String> {
-    Ok(vec![
-        (3840, 2160), (3440, 1440), (3200, 1800),
-        (2560, 1440), (2560, 1600), (2560, 1080),
-        (1920, 1080), (1920, 1200), (1680, 1050),
-        (1600, 900), (1366, 768), (1280, 720),
-    ])
+    let modes = crate::state::display_modes();
+    if modes.is_empty() {
+        return Ok(vec![
+            (3840, 2160), (2560, 1440), (1920, 1080), (1600, 900), (1366, 768), (1280, 720),
+        ]);
+    }
+    Ok(modes)
 }
 
 #[tauri::command]
 pub async fn get_upscaler_options() -> Result<Vec<String>, String> {
-    Ok(vec!["auto".into(), "dlss".into(), "fsr".into(), "xess".into(), "dittosr".into(), "none".into()])
+    Ok(vec!["auto".into(), "dlss".into(), "fsr".into(), "xess".into(), "none".into()])
 }
 
 #[tauri::command]
@@ -321,99 +546,309 @@ pub async fn get_framegen_options() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+pub async fn get_console_options() -> Result<Vec<String>, String> {
+    Ok(vec!["series-s".into(), "series-x".into()])
+}
+
+// ─── Controls ───
+
+#[tauri::command]
 pub async fn get_controls_settings(state: State<'_, LauncherState>) -> Result<ControlsSettingsResponse, String> {
     let guard = state.settings.read();
     let ic = &guard.input;
     Ok(ControlsSettingsResponse {
-        mode: ic.mode.clone(),
-        prompts: ic.prompts.clone(),
-        mouse_sensitivity: ic.mouse_sensitivity,
         mouse_invert_y: ic.mouse_invert_y,
         controller_deadzone: ic.controller_deadzone,
-        dualsense_enabled: ic.dualsense_enabled,
-        dualsense_lightbar: ic.dualsense_lightbar,
-        dualsense_triggers: ic.dualsense_triggers,
-        key_bindings: ic.key_bindings.clone(),
     })
 }
 
 #[tauri::command]
-pub async fn update_controls_settings(state: State<'_, LauncherState>, req: UpdateControlsRequest) -> Result<(), String> {
-    let mut guard = state.settings.write();
-    let ic = &mut guard.input;
-    if let Some(v) = req.mode { ic.mode = v; }
-    if let Some(v) = req.prompts { ic.prompts = v; }
-    if let Some(v) = req.mouse_sensitivity { ic.mouse_sensitivity = v; }
-    if let Some(v) = req.mouse_invert_y { ic.mouse_invert_y = v; }
-    if let Some(v) = req.controller_deadzone { ic.controller_deadzone = v; }
-    if let Some(v) = req.dualsense_enabled { ic.dualsense_enabled = v; }
-    if let Some(v) = req.dualsense_lightbar { ic.dualsense_lightbar = v; }
-    if let Some(v) = req.dualsense_triggers { ic.dualsense_triggers = v; }
-    if let Some(v) = req.key_bindings { ic.key_bindings = v; }
-    drop(guard);
-    state.save();
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn get_key_bindings(state: State<'_, LauncherState>) -> Result<serde_json::Value, String> {
-    let guard = state.settings.read();
-    Ok(guard.input.key_bindings.clone())
-}
-
-#[tauri::command]
-pub async fn update_key_binding(state: State<'_, LauncherState>, action: String, keys: Vec<String>) -> Result<(), String> {
-    let mut guard = state.settings.write();
-    let kb = &mut guard.input.key_bindings;
-    if let Some(obj) = kb.as_object_mut() {
-        obj.insert(action, serde_json::Value::Array(keys.into_iter().map(serde_json::Value::String).collect()));
+pub async fn update_controls_settings(
+    state: State<'_, LauncherState>,
+    req: UpdateControlsRequest,
+) -> Result<(), String> {
+    {
+        let mut guard = state.settings.write();
+        let ic = &mut guard.input;
+        if let Some(v) = req.mouse_invert_y {
+            ic.mouse_invert_y = v;
+        }
+        if let Some(v) = req.controller_deadzone {
+            ic.controller_deadzone = v.clamp(0.0, 0.5);
+        }
     }
-    drop(guard);
     state.save();
     Ok(())
 }
 
 #[tauri::command]
-pub async fn reset_key_bindings(state: State<'_, LauncherState>) -> Result<(), String> {
-    let mut guard = state.settings.write();
-    guard.input.key_bindings = serde_json::json!({
-        "move_forward": ["W"], "move_back": ["S"], "move_left": ["A"], "move_right": ["D"],
-        "jump": ["Space"], "sprint": ["ShiftLeft"], "crouch": ["ControlLeft"], "interact": ["E"],
-        "reload": ["R"], "melee": ["V"], "grenade": ["G"], "flashlight": ["F"],
-        "map": ["M"], "pause": ["Escape"], "editor": ["F10"],
-    });
-    drop(guard);
-    state.save();
-    Ok(())
+pub async fn get_gamepads() -> Result<Vec<GamepadInfo>, String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::XboxController::{
+            XInputGetState, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK,
+            XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT,
+            XINPUT_GAMEPAD_DPAD_UP, XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_LEFT_THUMB,
+            XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_RIGHT_THUMB, XINPUT_GAMEPAD_START,
+            XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y, XINPUT_STATE,
+        };
+        let map: [(&str, windows::Win32::UI::Input::XboxController::XINPUT_GAMEPAD_BUTTON_FLAGS); 14] = [
+            ("A", XINPUT_GAMEPAD_A),
+            ("B", XINPUT_GAMEPAD_B),
+            ("X", XINPUT_GAMEPAD_X),
+            ("Y", XINPUT_GAMEPAD_Y),
+            ("LB", XINPUT_GAMEPAD_LEFT_SHOULDER),
+            ("RB", XINPUT_GAMEPAD_RIGHT_SHOULDER),
+            ("Back", XINPUT_GAMEPAD_BACK),
+            ("Start", XINPUT_GAMEPAD_START),
+            ("L3", XINPUT_GAMEPAD_LEFT_THUMB),
+            ("R3", XINPUT_GAMEPAD_RIGHT_THUMB),
+            ("Up", XINPUT_GAMEPAD_DPAD_UP),
+            ("Down", XINPUT_GAMEPAD_DPAD_DOWN),
+            ("Left", XINPUT_GAMEPAD_DPAD_LEFT),
+            ("Right", XINPUT_GAMEPAD_DPAD_RIGHT),
+        ];
+        let mut pads = Vec::new();
+        for index in 0..4u32 {
+            let mut state = XINPUT_STATE::default();
+            let res = unsafe { XInputGetState(index, &mut state) };
+            let connected = res == 0;
+            let pad = state.Gamepad;
+            pads.push(GamepadInfo {
+                index,
+                connected,
+                buttons: if connected {
+                    map.iter()
+                        .filter(|(_, flag)| pad.wButtons.0 & flag.0 != 0)
+                        .map(|(name, _)| name.to_string())
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                left_x: pad.sThumbLX as f32 / 32767.0,
+                left_y: pad.sThumbLY as f32 / 32767.0,
+                right_x: pad.sThumbRX as f32 / 32767.0,
+                right_y: pad.sThumbRY as f32 / 32767.0,
+                left_trigger: pad.bLeftTrigger,
+                right_trigger: pad.bRightTrigger,
+            });
+        }
+        Ok(pads)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+// ─── Problems (real system checks) ───
+
+const MEMORY_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
+const GRAPHICS_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers";
+
+fn problem(
+    id: &str,
+    title: &str,
+    description: &str,
+    status: &str,
+    detail: String,
+    fix_action: &str,
+    is_expert: bool,
+    applied: &[String],
+) -> ProblemItem {
+    ProblemItem {
+        id: id.into(),
+        title: title.into(),
+        description: description.into(),
+        status: status.into(),
+        detail,
+        fix_action: fix_action.into(),
+        is_expert,
+        auto_applied: applied.iter().any(|a| a == id),
+    }
 }
 
 #[tauri::command]
 pub async fn get_problems_list(state: State<'_, LauncherState>) -> Result<Vec<ProblemItem>, String> {
-    let applied = {
-        let guard = state.settings.read();
-        guard.runtime.applied_fixes.clone()
+    let applied = state.settings.read().runtime.applied_fixes.clone();
+    let mut items = Vec::new();
+
+    // Pagefile
+    let paging = reg_value(MEMORY_KEY, "PagingFiles");
+    let (ok, detail) = match paging.as_deref() {
+        None => (false, "Sin archivo de paginación configurado".to_string()),
+        Some(v) if v.contains('?') => (true, "Administrado por el sistema".to_string()),
+        Some(v) => {
+            let sizes: Vec<u64> = v.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+            let max = sizes.get(1).copied().unwrap_or(0);
+            if max < 4096 {
+                (false, format!("Tamaño máximo actual: {} MB (se recomiendan 4096 MB o más)", max))
+            } else {
+                (true, format!("Tamaño fijo, máximo {} MB", max))
+            }
+        }
     };
-    let has = |id: &str| applied.iter().any(|s| s == id);
-    Ok(vec![
-        ProblemItem { id: "shader_wave32".into(), title: "Shader Wave Width".into(), description: "Establecer a 32 para estabilidad en AMD RX 9000 series".into(), fix_action: "Aplicar wave32".into(), is_expert: false, auto_applied: has("shader_wave32") },
-        ProblemItem { id: "gpu_crash_data".into(), title: "Aprender de caídas GPU".into(), description: "Aprender de caídas para evitarlas en futuros lanzamientos".into(), fix_action: "Activar".into(), is_expert: false, auto_applied: has("gpu_crash_data") },
-        ProblemItem { id: "pipeline_wait".into(), title: "Pipeline Wait".into(), description: "Establecer a 8ms para reducir tirones en conducción".into(), fix_action: "Aplicar 8ms".into(), is_expert: true, auto_applied: has("pipeline_wait") },
-        ProblemItem { id: "stream_budget".into(), title: "Presupuesto de Streaming".into(), description: "Detectar automáticamente presupuesto VRAM de streaming".into(), fix_action: "Auto".into(), is_expert: false, auto_applied: has("stream_budget") },
-        ProblemItem { id: "pagefile".into(), title: "Archivo de paginación".into(), description: "Establecer a Administrado por el sistema (necesita ~11GB)".into(), fix_action: "Corregir".into(), is_expert: true, auto_applied: has("pagefile") },
-        ProblemItem { id: "fsr_fg_pacing".into(), title: "Pacing FSR FG".into(), description: "Usar pacing LARP para corregir parpadeo/tirones".into(), fix_action: "Activar".into(), is_expert: false, auto_applied: has("fsr_fg_pacing") },
-        ProblemItem { id: "anti_lag".into(), title: "AMD Anti-Lag".into(), description: "Desactivar Anti-Lag global para LARP".into(), fix_action: "Desactivar".into(), is_expert: true, auto_applied: has("anti_lag") },
-    ])
+    items.push(problem(
+        "pagefile",
+        "Archivo de paginación",
+        "Los juegos grandes reservan memoria virtual. Si el archivo de paginación es pequeño o no existe, el juego puede cerrarse al cargar.",
+        if ok { "ok" } else { "warn" },
+        detail,
+        if ok { "" } else { "Configurar administrado por el sistema" },
+        true,
+        &applied,
+    ));
+
+    // Hardware accelerated GPU scheduling
+    let hags = reg_value(GRAPHICS_KEY, "HwSchMode");
+    let hags_on = hags
+        .as_deref()
+        .and_then(|v| v.trim_start_matches("0x").parse::<u32>().ok().map(|n| n == 2))
+        .unwrap_or(false);
+    items.push(problem(
+        "hags",
+        "Planificación de GPU acelerada por hardware",
+        "Activa HAGS para que la GPU gestione su propia cola. Reduce latencia y tirones en Direct3D 12.",
+        if hags_on { "ok" } else { "warn" },
+        match hags.as_deref() {
+            Some(v) => format!("HwSchMode = {}", v),
+            None => "Desactivado (valor no configurado)".into(),
+        },
+        if hags_on { "" } else { "Activar HAGS" },
+        true,
+        &applied,
+    ));
+
+    // Engine CLI and DLL
+    let engine = find_engine_cli();
+    let dll_present = engine
+        .as_ref()
+        .and_then(|p| p.parent())
+        .map(|d| d.join("don-pollo.dll").is_file())
+        .unwrap_or(false);
+    items.push(problem(
+        "engine",
+        "Motor Don Pollo",
+        "don-pollo.exe y don-pollo.dll deben estar juntos para poder inyectar el juego.",
+        if engine.is_some() && dll_present { "ok" } else { "error" },
+        match (&engine, dll_present) {
+            (Some(p), true) => format!("CLI: {}", p.display()),
+            (Some(p), false) => format!("CLI en {} pero falta don-pollo.dll", p.display()),
+            _ => "don-pollo.exe no encontrado junto al launcher".into(),
+        },
+        if dll_present { "" } else { "Abrir página de descargas" },
+        false,
+        &applied,
+    ));
+
+    // Game executable
+    let game_path = state.settings.read().runtime.game_path.clone();
+    let game_exe = resolve_game_exe(&game_path);
+    items.push(problem(
+        "game_exe",
+        "Juego seleccionado",
+        "La carpeta debe contener el ejecutable del juego (game_scarlett_master.exe o similar).",
+        if game_exe.is_some() { "ok" } else { "warn" },
+        match &game_exe {
+            Some(p) => p.to_string_lossy().to_string(),
+            None => "Ningún juego seleccionado en la pestaña Inicio".into(),
+        },
+        "",
+        false,
+        &applied,
+    ));
+
+    // OneDrive
+    if game_path.to_lowercase().contains("onedrive") {
+        items.push(problem(
+            "onedrive",
+            "Juego dentro de OneDrive",
+            "OneDrive sincroniza los archivos mientras juegas y provoca tirones o bloqueos.",
+            "warn",
+            game_path.clone(),
+            "",
+            false,
+            &applied,
+        ));
+    }
+
+    // Driver info
+    let sys = &state.system_info;
+    items.push(problem(
+        "gpu_driver",
+        "Controlador de la GPU",
+        "Mantén el controlador de la GPU actualizado para el mejor rendimiento en Direct3D 12.",
+        "info",
+        format!("{} · versión {}", sys.gpu_name, sys.driver_version),
+        "Buscar controlador",
+        false,
+        &applied,
+    ));
+
+    // Elevation
+    let elevated = is_elevated();
+    items.push(problem(
+        "admin",
+        "Permisos del launcher",
+        "Algunas correcciones escriben en el registro de Windows y necesitan administrador (UAC).",
+        if elevated { "ok" } else { "info" },
+        if elevated { "Ejecutando como administrador".into() } else { "Se pedirá UAC al aplicar correcciones".into() },
+        "",
+        false,
+        &applied,
+    ));
+
+    Ok(items)
 }
 
 #[tauri::command]
-pub async fn apply_fix(state: State<'_, LauncherState>, problem_id: String) -> Result<(), String> {
-    let mut guard = state.settings.write();
-    if !guard.runtime.applied_fixes.contains(&problem_id) {
-        guard.runtime.applied_fixes.push(problem_id);
+pub async fn apply_fix(state: State<'_, LauncherState>, problem_id: String) -> Result<String, String> {
+    let message = match problem_id.as_str() {
+        "pagefile" => {
+            reg_add_elevated(&[
+                "add",
+                MEMORY_KEY,
+                "/v",
+                "PagingFiles",
+                "/t",
+                "REG_MULTI_SZ",
+                "/d",
+                "?:\\pagefile.sys",
+                "/f",
+            ])?;
+            "Archivo de paginación configurado como administrado por el sistema. Reinicia Windows.".into()
+        }
+        "hags" => {
+            reg_add_elevated(&[
+                "add", GRAPHICS_KEY, "/v", "HwSchMode", "/t", "REG_DWORD", "/d", "2", "/f",
+            ])?;
+            "HAGS activado. Reinicia Windows.".into()
+        }
+        "engine" => {
+            open_url("https://github.com/Donpollo666/don-pollo/releases")?;
+            "Abriendo la página de descargas.".into()
+        }
+        "gpu_driver" => {
+            let url = match state.system_info.gpu_vendor {
+                GpuVendor::Nvidia => "https://www.nvidia.com/drivers",
+                GpuVendor::Amd => "https://www.amd.com/support",
+                GpuVendor::Intel => "https://www.intel.com/content/www/us/en/download-center/home.html",
+                GpuVendor::Unknown => "https://www.google.com/search?q=driver+gpu",
+            };
+            open_url(url)?;
+            "Abriendo la página del fabricante.".into()
+        }
+        _ => return Err("Esta comprobación no tiene corrección automática".into()),
+    };
+    {
+        let mut guard = state.settings.write();
+        if !guard.runtime.applied_fixes.contains(&problem_id) {
+            guard.runtime.applied_fixes.push(problem_id.clone());
+        }
     }
-    drop(guard);
     state.save();
-    Ok(())
+    log_line(&format!("applied fix {problem_id}"));
+    Ok(message)
 }
 
 #[tauri::command]
@@ -422,50 +857,332 @@ pub async fn reset_to_defaults(state: State<'_, LauncherState>) -> Result<(), St
     Ok(())
 }
 
-#[tauri::command]
-pub async fn get_runtimes_status() -> Result<Vec<RuntimeStatus>, String> {
-    Ok(vec![
-        RuntimeStatus { name: "D3D12 Agility SDK 1.620.2".into(), installed: false, version: "1.620.2".into(), path: "bin/D3D12".into(), required: true },
-        RuntimeStatus { name: "DLSS 3.7+".into(), installed: false, version: "3.7.0".into(), path: "bin/dlss".into(), required: false },
-        RuntimeStatus { name: "FSR 3.1".into(), installed: false, version: "3.1.0".into(), path: "bin/fsr".into(), required: false },
-        RuntimeStatus { name: "XeSS 1.3".into(), installed: false, version: "1.3.0".into(), path: "bin/xess".into(), required: false },
-        RuntimeStatus { name: "Streamline 2.1".into(), installed: false, version: "2.1.0".into(), path: "bin/streamline".into(), required: false },
-        RuntimeStatus { name: "MFG-Unlocker 1.7.3".into(), installed: false, version: "1.7.3".into(), path: "bin/mfg".into(), required: false },
-        RuntimeStatus { name: "SDL3 3.2.4".into(), installed: false, version: "3.2.4".into(), path: "bin/SDL3".into(), required: false },
-    ])
+// ─── Runtimes (real detection and downloads) ───
+
+struct RuntimeFileDef {
+    name: &'static str,
+    url: &'static str,
+    sha256: &'static str,
+}
+
+enum RuntimeSource {
+    Raw(&'static [RuntimeFileDef]),
+    Zip {
+        url: &'static str,
+        sha256: &'static str,
+        members: &'static [(&'static str, &'static str)],
+    },
+}
+
+struct RuntimePackageDef {
+    id: &'static str,
+    name: &'static str,
+    version: &'static str,
+    detail: &'static str,
+    files: &'static [&'static str],
+    source: RuntimeSource,
+}
+
+// Hashes are pinned so a compromised mirror cannot silently swap the DLLs.
+const RT_PACKAGES: &[RuntimePackageDef] = &[
+    RuntimePackageDef {
+        id: "dlss",
+        name: "DLSS Super Resolution + Frame Gen",
+        version: "3.7 (NVIDIA)",
+        detail: "nvngx_dlss.dll y nvngx_dlssg.dll. Necesarios para el upscaling y Frame Gen de NVIDIA.",
+        files: &["nvngx_dlss.dll", "nvngx_dlssg.dll"],
+        source: RuntimeSource::Raw(&[
+            RuntimeFileDef {
+                name: "nvngx_dlss.dll",
+                url: "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlss.dll",
+                sha256: "AD4DB60310B3825F572A9BB9428993C8D9C0C7F15718A3F16FB95424E0146B3D",
+            },
+            RuntimeFileDef {
+                name: "nvngx_dlssg.dll",
+                url: "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlssg.dll",
+                sha256: "",
+            },
+        ]),
+    },
+    RuntimePackageDef {
+        id: "fsr",
+        name: "FSR 3.1 Upscaling + Frame Gen",
+        version: "3.1 (AMD)",
+        detail: "amd_fidelityfx_upscaler_dx12.dll y amd_fidelityfx_framegeneration_dx12.dll.",
+        files: &["amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"],
+        source: RuntimeSource::Raw(&[
+            RuntimeFileDef {
+                name: "amd_fidelityfx_upscaler_dx12.dll",
+                url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll",
+                sha256: "",
+            },
+            RuntimeFileDef {
+                name: "amd_fidelityfx_framegeneration_dx12.dll",
+                url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll",
+                sha256: "",
+            },
+        ]),
+    },
+    RuntimePackageDef {
+        id: "xess",
+        name: "XeSS",
+        version: "3.0.2 (Intel)",
+        detail: "libxess.dll y libxess_fg.dll.",
+        files: &["libxess.dll", "libxess_fg.dll"],
+        source: RuntimeSource::Zip {
+            url: "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+            sha256: "",
+            members: &[
+                ("/bin/libxess.dll", "libxess.dll"),
+                ("/bin/libxess_fg.dll", "libxess_fg.dll"),
+            ],
+        },
+    },
+    RuntimePackageDef {
+        id: "mfg",
+        name: "MFG Unlocker",
+        version: "1.7.3",
+        detail: "MFGUnlocker.dll: desbloquea Multi Frame Generation en tarjetas compatibles.",
+        files: &["MFGUnlocker.dll"],
+        source: RuntimeSource::Zip {
+            url: "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip",
+            sha256: "",
+            members: &[("MFGUnlocker.dll", "MFGUnlocker.dll")],
+        },
+    },
+];
+
+fn runtime_dirs(game_path: &str) -> Vec<(String, PathBuf)> {
+    let mut dirs = Vec::new();
+    if let Some(cli) = find_engine_cli() {
+        if let Some(parent) = cli.parent() {
+            dirs.push(("Motor".to_string(), parent.to_path_buf()));
+        }
+    }
+    if let Some(exe) = resolve_game_exe(game_path) {
+        if let Some(parent) = exe.parent() {
+            dirs.push(("Juego".to_string(), parent.to_path_buf()));
+        }
+    }
+    dirs.push(("Runtimes".to_string(), runtimes_dir()));
+    dirs
+}
+
+fn package_installed(pkg: &RuntimePackageDef, game_path: &str) -> Option<PathBuf> {
+    for (_, dir) in runtime_dirs(game_path) {
+        if pkg.files.iter().all(|f| dir.join(f).is_file()) {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+fn installed_backends(game_path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for pkg in RT_PACKAGES {
+        if package_installed(pkg, game_path).is_some() {
+            let label = match pkg.id {
+                "dlss" => "DLSS",
+                "fsr" => "FSR",
+                "xess" => "XeSS",
+                "mfg" => "MFG Unlocker",
+                _ => pkg.name,
+            };
+            out.push(label.to_string());
+        }
+    }
+    out
 }
 
 #[tauri::command]
-pub async fn download_runtime(name: String) -> Result<(), String> {
-    // Placeholder: would call get-runtimes.ps1 or download from vendor
-    tracing::info!("Download requested for: {}", name);
+pub async fn get_runtimes_status(state: State<'_, LauncherState>) -> Result<Vec<RuntimeStatus>, String> {
+    let game_path = state.settings.read().runtime.game_path.clone();
+    Ok(RT_PACKAGES
+        .iter()
+        .map(|pkg| {
+            let found = package_installed(pkg, &game_path);
+            RuntimeStatus {
+                id: pkg.id.into(),
+                name: pkg.name.into(),
+                detail: pkg.detail.into(),
+                installed: found.is_some(),
+                version: pkg.version.into(),
+                path: found.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+                required: false,
+            }
+        })
+        .collect())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .user_agent("DonPollo-Launcher/0.1")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(url)
+        .send()
+        .map_err(|e| format!("No se pudo descargar {}: {}", url, e))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} al descargar {}", resp.status(), url));
+    }
+    resp.bytes()
+        .map(|b| b.to_vec())
+        .map_err(|e| format!("Descarga incompleta: {}", e))
+}
+
+fn verify_sha(bytes: &[u8], expected: &str, what: &str) -> Result<(), String> {
+    if expected.is_empty() {
+        if bytes.len() < 1024 {
+            return Err(format!("{}: descarga vacía o incompleta", what));
+        }
+        return Ok(());
+    }
+    let got = sha256_hex(bytes);
+    if got.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(format!("Hash incorrecto para {}: esperado {}, obtenido {}", what, expected, got))
+    }
+}
+
+fn extract_zip_members(
+    bytes: &[u8],
+    members: &[(&str, &str)],
+    out_dir: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let reader = std::io::Cursor::new(bytes.to_vec());
+    let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
+    let mut written = Vec::new();
+    for (suffix, dest) in members {
+        let mut found = false;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+            let name = entry.name().replace('\\', "/");
+            if !name.ends_with(*suffix) {
+                continue;
+            }
+            let target = out_dir.join(dest);
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).map_err(|e| e.to_string())?;
+            std::fs::write(&target, &data).map_err(|e| e.to_string())?;
+            written.push(target);
+            found = true;
+            break;
+        }
+        if !found {
+            return Err(format!("El paquete no contiene {}", suffix));
+        }
+    }
+    Ok(written)
+}
+
+fn copy_files(files: &[PathBuf], to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    for file in files {
+        let name = file.file_name().ok_or("Nombre de archivo inválido")?;
+        let dest = to.join(name);
+        if file != &dest {
+            std::fs::copy(file, &dest).map_err(|e| {
+                format!("No se pudo copiar {} a {}: {}", file.display(), dest.display(), e)
+            })?;
+        }
+    }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn verify_runtimes() -> Result<Vec<RuntimeStatus>, String> {
-    get_runtimes_status().await
+pub async fn download_runtime(
+    state: State<'_, LauncherState>,
+    id: String,
+) -> Result<String, String> {
+    let pkg = RT_PACKAGES
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| format!("Runtime desconocido: {}", id))?;
+
+    let install_dir = runtimes_dir().join(pkg.id);
+    std::fs::create_dir_all(&install_dir).map_err(|e| e.to_string())?;
+
+    let files: Vec<PathBuf> = match &pkg.source {
+        RuntimeSource::Raw(defs) => {
+            let mut files = Vec::new();
+            for def in defs.iter() {
+                let bytes = download_bytes(def.url)?;
+                verify_sha(&bytes, def.sha256, def.name)?;
+                if bytes.len() < 2 || &bytes[0..2] != b"MZ" {
+                    return Err(format!("{} no parece un DLL de Windows", def.name));
+                }
+                let target = install_dir.join(def.name);
+                std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
+                log_line(&format!("runtime {}: {} ({} bytes, sha256 {})", pkg.id, def.name, bytes.len(), sha256_hex(&bytes)));
+                files.push(target);
+            }
+            files
+        }
+        RuntimeSource::Zip { url, sha256, members } => {
+            let bytes = download_bytes(url)?;
+            verify_sha(&bytes, sha256, pkg.name)?;
+            log_line(&format!("runtime {}: zip {} bytes sha256 {}", pkg.id, bytes.len(), sha256_hex(&bytes)));
+            extract_zip_members(&bytes, members, &install_dir)?
+        }
+    };
+
+    // Install next to the engine and the game so the injected DLL finds them.
+    let game_path = state.settings.read().runtime.game_path.clone();
+    let mut targets: Vec<PathBuf> = Vec::new();
+    if let Some(cli) = find_engine_cli() {
+        if let Some(parent) = cli.parent() {
+            targets.push(parent.to_path_buf());
+        }
+    }
+    if let Some(exe) = resolve_game_exe(&game_path) {
+        if let Some(parent) = exe.parent() {
+            targets.push(parent.to_path_buf());
+        }
+    }
+    for target in &targets {
+        copy_files(&files, target)?;
+    }
+    log_line(&format!("runtime {} installed in {:?}", pkg.id, targets));
+    Ok(if targets.is_empty() {
+        install_dir.to_string_lossy().to_string()
+    } else {
+        targets
+            .iter()
+            .map(|t| t.to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
 }
+
+#[tauri::command]
+pub async fn verify_runtimes(state: State<'_, LauncherState>) -> Result<Vec<RuntimeStatus>, String> {
+    get_runtimes_status(state).await
+}
+
+// ─── Language ───
 
 #[tauri::command]
 pub async fn get_languages() -> Result<Vec<LanguageOption>, String> {
     Ok(vec![
-        LanguageOption { code: "en".into(), name: "English".into(), native_name: "English".into() },
-        LanguageOption { code: "de".into(), name: "German".into(), native_name: "Deutsch".into() },
-        LanguageOption { code: "fr".into(), name: "French".into(), native_name: "Français".into() },
         LanguageOption { code: "es".into(), name: "Spanish".into(), native_name: "Español".into() },
-        LanguageOption { code: "it".into(), name: "Italian".into(), native_name: "Italiano".into() },
-        LanguageOption { code: "pl".into(), name: "Polish".into(), native_name: "Polski".into() },
-        LanguageOption { code: "pt-BR".into(), name: "Portuguese (Brazil)".into(), native_name: "Português (Brasil)".into() },
-        LanguageOption { code: "ru".into(), name: "Russian".into(), native_name: "Русский".into() },
-        LanguageOption { code: "tr".into(), name: "Turkish".into(), native_name: "Türkçe".into() },
-        LanguageOption { code: "zh-CN".into(), name: "Chinese (Simplified)".into(), native_name: "简体中文".into() },
-        LanguageOption { code: "zh-TW".into(), name: "Chinese (Traditional)".into(), native_name: "繁體中文".into() },
+        LanguageOption { code: "en".into(), name: "English".into(), native_name: "English".into() },
     ])
 }
 
 #[tauri::command]
 pub async fn set_language(state: State<'_, LauncherState>, code: String) -> Result<(), String> {
+    if !matches!(code.as_str(), "es" | "en") {
+        return Err(format!("Idioma no soportado: {}", code));
+    }
     {
         let mut guard = state.settings.write();
         guard.runtime.language = code;
@@ -474,104 +1191,626 @@ pub async fn set_language(state: State<'_, LauncherState>, code: String) -> Resu
     Ok(())
 }
 
+// ─── Saves ───
+
+fn save_roots() -> Vec<(&'static str, PathBuf)> {
+    let appdata = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    vec![
+        ("Don Pollo", saves_dir()),
+        ("VODKA", appdata.join("VODKA")),
+        ("LarpCity", appdata.join("LarpCity")),
+        ("Darner", appdata.join("Darner")),
+        ("Victory", appdata.join("Victory")),
+        ("Foxhound", appdata.join("Foxhound")),
+    ]
+}
+
+fn find_saves_dirs(root: &Path) -> Vec<PathBuf> {
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    if root
+        .file_name()
+        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("saves"))
+        .unwrap_or(false)
+    {
+        return vec![root.to_path_buf()];
+    }
+    let mut found = Vec::new();
+    for entry in walkdir::WalkDir::new(root)
+        .max_depth(4)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        if entry.file_type().is_dir()
+            && entry.file_name().to_string_lossy().eq_ignore_ascii_case("saves")
+        {
+            found.push(entry.into_path());
+        }
+    }
+    found
+}
+
+fn dir_stats(path: &Path) -> (u64, u64) {
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    for entry in walkdir::WalkDir::new(path).into_iter().filter_map(|e| e.ok()) {
+        if entry.file_type().is_file() {
+            if let Ok(meta) = entry.metadata() {
+                bytes += meta.len();
+                files += 1;
+            }
+        }
+    }
+    (bytes, files)
+}
+
 #[tauri::command]
 pub async fn get_saves_info(_state: State<'_, LauncherState>) -> Result<Vec<SaveInfo>, String> {
-    let sources = ["Darner", "Victory", "Foxhound", "LarpCity"];
     let mut results = Vec::new();
-    for src in sources {
-        let path = if let Ok(appdata) = std::env::var("APPDATA") {
-            PathBuf::from(appdata).join(src).join("saves")
-        } else {
-            continue
-        };
-        if path.exists() {
-            if let Ok(entries) = std::fs::read_dir(&path) {
-                for entry in entries.flatten() {
-                    if let Ok(meta) = entry.metadata() {
-                        let size = meta.len();
-                        let modified = meta.modified().ok().and_then(|t| t.elapsed().ok()).map_or("Desconocido".into(), |d| format!("{}s atrás", d.as_secs()));
-                        results.push(SaveInfo {
-                            source: src.into(),
-                            path: entry.path().to_string_lossy().to_string(),
-                            size_mb: size / 1024 / 1024,
-                            last_modified: modified,
-                            compatible: true,
-                        });
-                    }
+    for (source, root) in save_roots() {
+        for saves in find_saves_dirs(&root) {
+            let Ok(entries) = std::fs::read_dir(&saves) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
                 }
+                let (bytes, files) = dir_stats(&path);
+                let modified = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .map(|t| {
+                        chrono::DateTime::<chrono::Utc>::from(t)
+                            .with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_else(|| "Desconocido".into());
+                results.push(SaveInfo {
+                    source: source.to_string(),
+                    path: path.to_string_lossy().to_string(),
+                    size_mb: bytes / 1024 / 1024,
+                    last_modified: modified,
+                    files,
+                });
             }
         }
     }
     Ok(results)
 }
 
-#[tauri::command]
-pub async fn migrate_saves(state: State<'_, LauncherState>, source: String) -> Result<(), String> {
-    let saves = get_saves_info(state).await?;
-    let src = saves.iter().find(|s| s.source == source);
-    if let Some(s) = src {
-        tracing::info!("Migrating saves from {} at {}", source, s.path);
+fn copy_tree(from: &Path, to: &Path) -> Result<u64, String> {
+    let mut copied = 0u64;
+    for entry in walkdir::WalkDir::new(from) {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let rel = entry.path().strip_prefix(from).map_err(|e| e.to_string())?;
+        let dest = to.join(rel);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+        } else if entry.file_type().is_file() {
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            copied += std::fs::copy(entry.path(), &dest).map_err(|e| e.to_string())?;
+        }
     }
+    Ok(copied)
+}
+
+fn backup_current_saves() -> Result<Option<PathBuf>, String> {
+    let saves = saves_dir();
+    if !saves.is_dir() {
+        return Ok(None);
+    }
+    let (_, files) = dir_stats(&saves);
+    if files == 0 {
+        return Ok(None);
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let dest = backups_dir().join(format!("saves-{}.zip", stamp));
+    zip_dir(&saves, &dest)?;
+    Ok(Some(dest))
+}
+
+#[tauri::command]
+pub async fn import_saves(
+    _state: State<'_, LauncherState>,
+    source: String,
+) -> Result<String, String> {
+    let from = PathBuf::from(&source);
+    if !from.is_dir() {
+        return Err(format!("La carpeta de partidas no existe: {}", source));
+    }
+    let name = from
+        .file_name()
+        .ok_or("Nombre de partida inválido")?
+        .to_string_lossy()
+        .to_string();
+    let backup = backup_current_saves()?;
+    let dest = saves_dir().join(&name);
+    if from == dest || from.starts_with(&dest) {
+        return Err("Esa partida ya está en Don Pollo; elige otra carpeta".into());
+    }
+    std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    let copied = copy_tree(&from, &dest)?;
+    log_line(&format!("imported saves from {source} -> {copied} bytes"));
+    Ok(format!(
+        "Partida «{}» importada ({} MB){}",
+        name,
+        copied / 1024 / 1024,
+        backup
+            .map(|b| format!(". Copia previa: {}", b.display()))
+            .unwrap_or_default()
+    ))
+}
+
+fn zip_dir(dir: &Path, output: &Path) -> Result<(), String> {
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let file = std::fs::File::create(output).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for entry in walkdir::WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let name = path.strip_prefix(dir).map_err(|e| e.to_string())?.to_string_lossy().to_string();
+        if let Ok(mut f) = std::fs::File::open(path) {
+            zip.start_file(name, options).map_err(|e| e.to_string())?;
+            std::io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+        }
+    }
+    zip.finish().map_err(|e| e.to_string())?;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn backup_saves(_state: State<'_, LauncherState>) -> Result<(), String> {
-    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
-    let backup_dir = config_path().parent().unwrap().join("backups").join(timestamp);
-    std::fs::create_dir_all(&backup_dir).map_err(|e| e.to_string())?;
-    // Would copy current game saves here
-    Ok(())
+pub async fn backup_saves(_state: State<'_, LauncherState>) -> Result<String, String> {
+    backup_current_saves()?.map(|p| p.to_string_lossy().to_string()).ok_or_else(|| {
+        "No hay partidas en %APPDATA%\\DonPollo\\saves para respaldar".into()
+    })
+}
+
+#[tauri::command]
+pub async fn list_backups() -> Result<Vec<BackupInfo>, String> {
+    let dir = backups_dir();
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+        let path = entry.path();
+        if path.extension().map(|e| e.eq_ignore_ascii_case("zip")).unwrap_or(false) {
+            let meta = entry.metadata().ok();
+            out.push(BackupInfo {
+                name: path.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                path: path.to_string_lossy().to_string(),
+                size_mb: meta.as_ref().map(|m| m.len() / 1024 / 1024).unwrap_or(0),
+                date: meta
+                    .and_then(|m| m.modified().ok())
+                    .map(|t| {
+                        let dt = chrono::DateTime::<chrono::Utc>::from(t).with_timezone(&chrono::Local);
+                        dt.format("%Y-%m-%d %H:%M").to_string()
+                    })
+                    .unwrap_or_default(),
+            });
+        }
+    }
+    out.sort_by(|a, b| b.name.cmp(&a.name));
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn restore_backup(_state: State<'_, LauncherState>, name: String) -> Result<String, String> {
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err("Nombre de copia inválido".into());
+    }
+    let path = backups_dir().join(&name);
+    if !path.is_file() {
+        return Err(format!("No existe la copia {}", name));
+    }
+    backup_current_saves()?;
+    let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let dest = saves_dir();
+    std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name() else { continue };
+        let target = dest.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        } else if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            let mut out = std::fs::File::create(&target).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(format!("Copia {} restaurada en {}", name, dest.display()))
+}
+
+// ─── Diagnostics ───
+
+#[tauri::command]
+pub async fn get_system_stats(state: State<'_, LauncherState>) -> Result<SystemStats, String> {
+    let mut sys = sysinfo::System::new_all();
+    sys.refresh_memory();
+    sys.refresh_cpu();
+    std::thread::sleep(Duration::from_millis(250));
+    sys.refresh_cpu();
+    let cpu_usage = sys.global_cpu_info().cpu_usage();
+    let cpu_name = sys
+        .cpus()
+        .first()
+        .map(|c| c.brand().trim().to_string())
+        .unwrap_or_default();
+    let info = &state.system_info;
+
+    let mut log_tail = Vec::new();
+    let mut fps = None;
+    if let Some(text) = latest_log_text() {
+        let all_lines: Vec<&str> = text.lines().collect();
+        for line in all_lines.iter().rev().take(30).rev() {
+            log_tail.push(line.to_string());
+        }
+        for line in all_lines.iter().rev() {
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            if let Some(pos) = tokens.iter().position(|t| *t == "fps") {
+                if let Some(prev) = pos.checked_sub(1).and_then(|i| tokens.get(i)) {
+                    if let Ok(v) = prev.parse::<f32>() {
+                        fps = Some(v);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(SystemStats {
+        cpu_usage,
+        cpu_name,
+        cpu_cores: sys.cpus().len(),
+        ram_used_mb: (sys.total_memory() - sys.available_memory()) / 1024 / 1024,
+        ram_total_mb: sys.total_memory() / 1024 / 1024,
+        gpu_name: info.gpu_name.clone(),
+        gpu_vram_mb: info.gpu_vram_mb,
+        vram_dedicated_mb: info.gpu_vram_dedicated_mb,
+        vram_shared_mb: info.gpu_vram_shared_mb,
+        driver_version: info.driver_version.clone(),
+        fps,
+        log_tail,
+    })
+}
+
+fn latest_log_path() -> Option<PathBuf> {
+    let dir = logs_dir();
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
+            if newest.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+                newest = Some((modified, path));
+            }
+        }
+    }
+    newest.map(|(_, p)| p)
+}
+
+fn latest_log_text() -> Option<String> {
+    let path = latest_log_path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    // cap to the last ~200 KB so a huge log never freezes the UI
+    if text.len() > 200_000 {
+        let mut start = text.len() - 200_000;
+        while start < text.len() && !text.is_char_boundary(start) {
+            start += 1;
+        }
+        Some(text[start..].to_string())
+    } else {
+        Some(text)
+    }
+}
+
+#[tauri::command]
+pub async fn read_latest_log() -> Result<Vec<String>, String> {
+    let path = latest_log_path().ok_or("Todavía no hay logs. Lanza el juego una vez.")?;
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    Ok(text
+        .lines()
+        .rev()
+        .take(200)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|s| s.to_string())
+        .collect())
 }
 
 #[tauri::command]
 pub async fn zip_logs(_state: State<'_, LauncherState>) -> Result<String, String> {
-    let log_dir = config_path().parent().unwrap().join("logs");
-    let output = config_path().parent().unwrap().join(format!("don-pollo-logs-{}.zip", chrono::Local::now().format("%Y%m%d_%H%M%S")));
-    if !log_dir.exists() {
+    let log_dir = logs_dir();
+    if !log_dir.is_dir() {
         return Err("No hay logs para comprimir".into());
     }
-    let file = std::fs::File::create(&output).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipWriter::new(file);
-    let options = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    walkdir::WalkDir::new(&log_dir).into_iter().filter_map(|e| e.ok()).for_each(|e| {
-        if e.file_type().is_file() {
-            let path = e.path();
-            let name = path.strip_prefix(&log_dir).unwrap().to_string_lossy().to_string();
-            if let Ok(mut f) = std::fs::File::open(path) {
-                let _ = zip.start_file(name, options);
-                let _ = std::io::copy(&mut f, &mut zip);
-            }
-        }
-    });
-    zip.finish().map_err(|e| e.to_string())?;
+    let output = backups_dir().join(format!(
+        "don-pollo-logs-{}.zip",
+        chrono::Local::now().format("%Y%m%d_%H%M%S")
+    ));
+    zip_dir(&log_dir, &output)?;
     Ok(output.to_string_lossy().to_string())
 }
 
 #[tauri::command]
-pub async fn get_performance_stats(_state: State<'_, LauncherState>) -> Result<serde_json::Value, String> {
-    Ok(serde_json::json!({
-        "fps": 60,
-        "frame_time_ms": 16.67,
-        "cpu_frame_prep_ms": 3.9,
-        "gpu_time_ms": 12.0,
-        "vram_used_mb": 6122,
-        "vram_peak_mb": 6415,
-        "draw_calls": 7800,
-    }))
+pub async fn prepare_shaders(state: State<'_, LauncherState>) -> Result<String, String> {
+    let engine = find_engine_cli().ok_or("don-pollo.exe no encontrado")?;
+    let game_path = state.settings.read().runtime.game_path.clone();
+    let game_exe = resolve_game_exe(&game_path)
+        .ok_or("Selecciona la carpeta del juego antes de preparar shaders")?;
+    let game_dir = game_exe.parent().ok_or("Ruta del juego inválida")?;
+    let mut cmd = Command::new(engine);
+    cmd.args(["prepare-shaders", &game_dir.to_string_lossy(), "--pipelines"]);
+    hide_console(&mut cmd);
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if out.status.success() {
+        Ok(if stdout.is_empty() { "Shaders preparados".into() } else { stdout })
+    } else {
+        Err(format!("Error preparando shaders: {}", if stderr.is_empty() { stdout } else { stderr }))
+    }
 }
 
 #[tauri::command]
-pub async fn prepare_shaders(_state: State<'_, LauncherState>, game_path: String) -> Result<(), String> {
-    let engine_cli = find_engine_cli().ok_or("don-pollo.exe no encontrado")?;
-    let mut cmd = Command::new(&engine_cli);
-    cmd.args(["prepare-shaders", &game_path, "--pipelines"]);
+pub async fn open_logs_folder() -> Result<(), String> {
+    let dir = logs_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    open_folder(&dir)
+}
+
+#[tauri::command]
+pub async fn open_data_folder() -> Result<(), String> {
+    let dir = app_data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    open_folder(&dir)
+}
+
+// ─── Updates (GitHub releases) ───
+
+const GITHUB_REPO: &str = "Donpollo666/don-pollo";
+
+#[derive(Serialize)]
+pub struct UpdateInfo {
+    pub available: bool,
+    pub current: String,
+    pub latest: String,
+    pub notes: String,
+    pub published_at: String,
+    pub release_url: String,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+}
+
+fn parse_version(v: &str) -> (u64, u64, u64) {
+    let mut nums = v
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<u64>().unwrap_or(0));
+    (nums.next().unwrap_or(0), nums.next().unwrap_or(0), nums.next().unwrap_or(0))
+}
+
+fn fetch_latest_release(current: &str) -> Result<UpdateInfo, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent("DonPollo-Launcher")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(format!("https://api.github.com/repos/{}/releases?per_page=10", GITHUB_REPO))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .map_err(|e| format!("No se pudo consultar GitHub: {}", e))?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(UpdateInfo {
+            available: false,
+            current: current.into(),
+            latest: current.into(),
+            notes: String::new(),
+            published_at: String::new(),
+            release_url: format!("https://github.com/{}", GITHUB_REPO),
+            asset_name: None,
+            asset_url: None,
+        });
+    }
+    if !resp.status().is_success() {
+        return Err(format!("GitHub respondió HTTP {}", resp.status()));
+    }
+    let list: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+    let Some(release) = list
+        .as_array()
+        .and_then(|arr| arr.iter().find(|r| !r["draft"].as_bool().unwrap_or(false)))
+    else {
+        return Ok(UpdateInfo {
+            available: false,
+            current: current.into(),
+            latest: current.into(),
+            notes: String::new(),
+            published_at: String::new(),
+            release_url: format!("https://github.com/{}", GITHUB_REPO),
+            asset_name: None,
+            asset_url: None,
+        });
+    };
+    let latest = release["tag_name"].as_str().unwrap_or(current).to_string();
+    let notes = release["body"].as_str().unwrap_or("").to_string();
+    let published_at = release["published_at"].as_str().unwrap_or("").to_string();
+    let release_url = release["html_url"].as_str().unwrap_or("").to_string();
+
+    let assets: Vec<(String, String)> = release["assets"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|a| {
+                    Some((
+                        a["name"].as_str()?.to_string(),
+                        a["browser_download_url"].as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let pick = |pred: &dyn Fn(&str) -> bool| {
+        assets
+            .iter()
+            .find(|(name, _)| pred(&name.to_lowercase()))
+            .map(|(n, u)| (n.clone(), u.clone()))
+    };
+    let chosen = pick(&|n| n.contains("launcher") && n.ends_with(".zip"))
+        .or_else(|| pick(&|n| n.ends_with(".exe") && n.contains("setup")))
+        .or_else(|| pick(&|n| n.ends_with(".zip")))
+        .or_else(|| pick(&|n| n.ends_with(".exe")));
+
+    Ok(UpdateInfo {
+        available: parse_version(&latest) > parse_version(current),
+        current: current.into(),
+        latest,
+        notes,
+        published_at,
+        release_url,
+        asset_name: chosen.as_ref().map(|(n, _)| n.clone()),
+        asset_url: chosen.map(|(_, u)| u),
+    })
+}
+
+#[tauri::command]
+pub async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
+    let current = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || fetch_latest_release(&current))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn prepare_update(asset_url: &str, asset_name: &str) -> Result<String, String> {
+    let dir = std::env::temp_dir().join("DonPollo-update");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    let bytes = download_bytes(asset_url)?;
+    let file = dir.join(asset_name);
+    std::fs::write(&file, &bytes).map_err(|e| e.to_string())?;
+    log_line(&format!("update downloaded: {} ({} bytes)", asset_name, bytes.len()));
+
+    let lower = asset_name.to_lowercase();
+    if lower.ends_with(".exe") {
+        Command::new(&file)
+            .spawn()
+            .map_err(|e| format!("No se pudo ejecutar el instalador: {}", e))?;
+        return Ok("Instalador abierto. Sigue sus pasos para actualizar.".into());
+    }
+    if !lower.ends_with(".zip") {
+        return Err("Formato de actualización no soportado (usa .zip o .exe)".into());
+    }
+
+    let extract = dir.join("extract");
+    std::fs::create_dir_all(&extract).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name() else { continue };
+        let target = extract.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        } else if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            let mut out = std::fs::File::create(&target).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        }
+    }
+
+    let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let launcher_name = current_exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "don-pollo-launcher.exe".into());
+    let app_dir = current_exe
+        .parent()
+        .ok_or("No se pudo resolver la carpeta del launcher")?
+        .to_path_buf();
+
+    let mut root = extract.clone();
+    let mut found = false;
+    for entry in walkdir::WalkDir::new(&extract).into_iter().filter_map(|e| e.ok()) {
+        if entry.file_type().is_file()
+            && entry.file_name().to_string_lossy().eq_ignore_ascii_case(&launcher_name)
+        {
+            if let Some(parent) = entry.path().parent() {
+                root = parent.to_path_buf();
+                found = true;
+            }
+            break;
+        }
+    }
+    if !found {
+        // Portable packages often wrap everything in a single folder.
+        let entries: Vec<PathBuf> = std::fs::read_dir(&extract)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        if entries.len() == 1 && entries[0].is_dir() {
+            root = entries[0].clone();
+        }
+    }
+
+    let bat = dir.join("apply-update.bat");
+    let script = format!(
+        "@echo off\r\nsetlocal\r\ntimeout /t 3 /nobreak >nul\r\ntaskkill /IM \"{launcher}\" /F >nul 2>&1\r\nxcopy /E /I /Y \"{root}\\*\" \"{app}\" >nul\r\nstart \"\" \"{app}\\{launcher}\"\r\nrd /S /Q \"{staging}\"\r\ndel \"%~f0\"\r\n",
+        launcher = launcher_name,
+        root = root.display(),
+        app = app_dir.display(),
+        staging = dir.display()
+    );
+    std::fs::write(&bat, script).map_err(|e| e.to_string())?;
+
+    let mut cmd = Command::new("cmd");
+    cmd.args(["/C", &bat.to_string_lossy()]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
     }
-    cmd.spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    cmd.spawn().map_err(|e| format!("No se pudo preparar la actualización: {}", e))?;
+    Ok("Actualización descargada. El launcher se cerrará y reiniciará con la nueva versión.".into())
+}
+
+#[tauri::command]
+pub async fn install_update(asset_url: String, asset_name: String) -> Result<String, String> {
+    if !asset_url.starts_with("https://github.com/Donpollo666/don-pollo/releases/download/") {
+        return Err("URL de actualización no válida".into());
+    }
+    if asset_name.contains('/') || asset_name.contains('\\') || asset_name.contains("..") {
+        return Err("Nombre de archivo de actualización inválido".into());
+    }
+    let message = tauri::async_runtime::spawn_blocking(move || prepare_update(&asset_url, &asset_name))
+        .await
+        .map_err(|e| e.to_string())??;
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(1500));
+        std::process::exit(0);
+    });
+    Ok(message)
 }

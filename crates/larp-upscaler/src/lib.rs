@@ -74,10 +74,10 @@ pub struct UpscalerInitParams {
 /// Upscaler frame parameters
 #[derive(Debug, Clone)]
 pub struct UpscalerFrameParams {
-    pub color: d3d12::Resource,
-    pub depth: Option<d3d12::Resource>,
-    pub motion_vectors: Option<d3d12::Resource>,
-    pub exposure: Option<d3d12::Resource>,
+    pub color: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    pub depth: Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
+    pub motion_vectors: Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
+    pub exposure: Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
     pub jitter: (f32, f32),
     pub frame_index: u64,
     pub reset: bool,
@@ -86,7 +86,7 @@ pub struct UpscalerFrameParams {
 /// Upscaler result
 #[derive(Debug, Clone)]
 pub struct UpscalerResult {
-    pub output: d3d12::Resource,
+    pub output: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     pub render_size: (u32, u32),
     pub sharpeness: f32,
 }
@@ -99,7 +99,7 @@ pub trait Upscaler: Send + Sync {
     fn is_available(&self) -> bool;
     
     async fn initialize(&mut self, device: Arc<Device>, params: UpscalerInitParams) -> Result<()>;
-    async fn upscale(&mut self, cmd_list: &d3d12::CommandList, params: UpscalerFrameParams) -> Result<UpscalerResult>;
+    async fn upscale(&mut self, cmd_list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7, params: UpscalerFrameParams) -> Result<UpscalerResult>;
     fn set_quality(&mut self, quality: UpscalerQuality);
     fn quality(&self) -> UpscalerQuality;
     fn output_size(&self) -> (u32, u32);
@@ -138,8 +138,8 @@ impl Upscaler for NullUpscaler {
     fn is_available(&self) -> bool { true }
     
     async fn initialize(&mut self, _: Arc<Device>, params: UpscalerInitParams) -> Result<()> { Ok(()) }
-    async fn upscale(&mut self, _: &d3d12::CommandList, params: UpscalerFrameParams) -> Result<UpscalerResult> {
-        Ok(UpscalerResult { output: params.color, render_size: params.output_size, sharpeness: 0.0 })
+    async fn upscale(&mut self, _: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7, params: UpscalerFrameParams) -> Result<UpscalerResult> {
+        Ok(UpscalerResult { output: params.color, render_size: (0, 0), sharpeness: 0.0 })
     }
     fn set_quality(&mut self, _: UpscalerQuality) {}
     fn quality(&self) -> UpscalerQuality { UpscalerQuality::Native }
@@ -182,7 +182,7 @@ impl Upscaler for AutoUpscaler {
     async fn initialize(&mut self, device: Arc<Device>, params: UpscalerInitParams) -> Result<()> {
         self.inner.initialize(device, params).await
     }
-    async fn upscale(&mut self, cmd_list: &d3d12::CommandList, params: UpscalerFrameParams) -> Result<UpscalerResult> {
+    async fn upscale(&mut self, cmd_list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7, params: UpscalerFrameParams) -> Result<UpscalerResult> {
         self.inner.upscale(cmd_list, params).await
     }
     fn set_quality(&mut self, quality: UpscalerQuality) { self.inner.set_quality(quality) }

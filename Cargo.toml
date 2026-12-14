@@ -6,7 +6,6 @@ members = [
     "crates/larp-runtime",
     "crates/larp-input",
     "crates/larp-upscaler",
-    "crates/larp-framegen",
     "crates/larp-ultrawide",
     "crates/larp-postfx",
     "crates/larp-audio",
@@ -36,8 +35,12 @@ windows = { version = "0.58", features = [
     "Win32_System_LibraryLoader",
     "Win32_Graphics_Direct3D12",
     "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Direct3D",
+    "Win32_UI_Input",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_XboxController",
+    "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",
     "Win32_System_Console",
     "Win32_System_Environment",
@@ -73,7 +76,7 @@ futures = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"
-ini = "2.0"
+ini = { package = "rust-ini", version = "0.21" }
 
 # Logging & Diagnostics
 tracing = "0.1"

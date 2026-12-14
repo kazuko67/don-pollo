@@ -103,6 +103,7 @@ pub enum KeyCode {
     Escape, Tab, Space, Shift, Ctrl, Alt, CapsLock,
     Left, Right, Up, Down,
     Enter, Backspace, Delete, Insert, Home, End, PageUp, PageDown,
+    Oem4, Oem6,
     Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9,
     NumpadAdd, NumpadSub, NumpadMul, NumpadDiv, NumpadEnter, NumpadDecimal,
     // Mouse

@@ -1,9 +1,12 @@
 //! Raw Input mouse/keyboard (1:1 camera, direct capture)
 
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Input::RawInput::*;
+use windows::Win32::UI::Input::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::Win32::Devices::HumanInterfaceDevice::{
+    HID_USAGE_GENERIC_KEYBOARD, HID_USAGE_GENERIC_MOUSE, HID_USAGE_PAGE_GENERIC,
+};
 use anyhow::Result;
 use std::sync::Arc;
 use parking_lot::Mutex;
@@ -23,13 +26,13 @@ impl RawInputManager {
             RAWINPUTDEVICE {
                 usUsagePage: HID_USAGE_PAGE_GENERIC,
                 usUsage: HID_USAGE_GENERIC_MOUSE as u16,
-                dwFlags: RIDEV_INPUTSINK.0,
+                dwFlags: RIDEV_INPUTSINK,
                 hwndTarget: HWND::default(),
             },
             RAWINPUTDEVICE {
                 usUsagePage: HID_USAGE_PAGE_GENERIC,
                 usUsage: HID_USAGE_GENERIC_KEYBOARD as u16,
-                dwFlags: RIDEV_INPUTSINK.0 | RIDEV_NOHOTKEYS.0,
+                dwFlags: RAWINPUTDEVICE_FLAGS(RIDEV_INPUTSINK.0 | RIDEV_NOHOTKEYS.0),
                 hwndTarget: HWND::default(),
             },
         ];
@@ -51,13 +54,13 @@ impl RawInputManager {
             RAWINPUTDEVICE {
                 usUsagePage: HID_USAGE_PAGE_GENERIC,
                 usUsage: HID_USAGE_GENERIC_MOUSE as u16,
-                dwFlags: RIDEV_INPUTSINK.0,
+                dwFlags: RIDEV_INPUTSINK,
                 hwndTarget: hwnd,
             },
             RAWINPUTDEVICE {
                 usUsagePage: HID_USAGE_PAGE_GENERIC,
                 usUsage: HID_USAGE_GENERIC_KEYBOARD as u16,
-                dwFlags: RIDEV_INPUTSINK.0 | RIDEV_NOHOTKEYS.0,
+                dwFlags: RAWINPUTDEVICE_FLAGS(RIDEV_INPUTSINK.0 | RIDEV_NOHOTKEYS.0),
                 hwndTarget: hwnd,
             },
         ];
@@ -65,43 +68,60 @@ impl RawInputManager {
     }
 
     pub fn handle_raw_input(&self, lparam: LPARAM) -> Result<()> {
-        let mut size = 0;
-        unsafe { GetRawInputData(lparam, RID_INPUT, None, &mut size, std::mem::size_of::<RAWINPUTHEADER>() as u32)?; }
+        let header_size = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+        let hraw = HRAWINPUT(lparam.0 as *mut _);
+        let mut size: u32 = 0;
+        let probe = unsafe { GetRawInputData(hraw, RID_INPUT, None, &mut size, header_size) };
+        if probe == u32::MAX || size == 0 {
+            anyhow::bail!("GetRawInputData(size) failed");
+        }
         
         let mut buffer = vec![0u8; size as usize];
-        unsafe { GetRawInputData(lparam, RID_INPUT, buffer.as_mut_ptr() as *mut _, &mut size, std::mem::size_of::<RAWINPUTHEADER>() as u32)?; }
+        let written = unsafe {
+            GetRawInputData(
+                hraw,
+                RID_INPUT,
+                Some(buffer.as_mut_ptr() as *mut _),
+                &mut size,
+                header_size,
+            )
+        };
+        if written == u32::MAX || written == 0 {
+            anyhow::bail!("GetRawInputData(data) failed");
+        }
         
         let raw = unsafe { &*(buffer.as_ptr() as *const RAWINPUT) };
         
-        match raw.header.dwType {
-            RIM_TYPEMOUSE => {
-                let mouse = unsafe { raw.data.mouse };
-                let mut delta = self.mouse_delta.lock();
-                delta.x += mouse.lLastX as f32;
-                delta.y += mouse.lLastY as f32;
-                
-                if mouse.usButtonFlags & RI_MOUSE_WHEEL.0 != 0 {
-                    let mut wheel = self.mouse_wheel.lock();
-                    *wheel += (mouse.usButtonData as i16) as f32 / 120.0;
-                }
-                
-                // Handle button flags
-                // ... button handling
+        if raw.header.dwType == RIM_TYPEMOUSE.0 {
+            let mouse = unsafe { raw.data.mouse };
+            let mut delta = self.mouse_delta.lock();
+            delta.x += mouse.lLastX as f32;
+            delta.y += mouse.lLastY as f32;
+            drop(delta);
+            
+            // Button flags and wheel data live in the anonymous union.
+            let (button_flags, button_data) = unsafe {
+                (mouse.Anonymous.Anonymous.usButtonFlags, mouse.Anonymous.Anonymous.usButtonData)
+            };
+            if button_flags & (RI_MOUSE_WHEEL as u16) != 0 {
+                let mut wheel = self.mouse_wheel.lock();
+                *wheel += (button_data as i16) as f32 / 120.0;
             }
-            RIM_TYPEKEYBOARD => {
-                let kb = unsafe { raw.data.keyboard };
-                let vk = kb.VKey as u16;
-                let key = self.vk_to_keycode(vk);
-                if let Some(k) = key {
-                    let mut keys = self.keys_down.lock();
-                    if kb.Flags & RI_KEY_BREAK.0 != 0 {
-                        keys.remove(&k);
-                    } else {
-                        keys.insert(k);
-                    }
+            
+            // Handle button flags
+            // ... button handling
+        } else if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
+            let kb = unsafe { raw.data.keyboard };
+            let vk = kb.VKey;
+            let key = self.vk_to_keycode(vk);
+            if let Some(k) = key {
+                let mut keys = self.keys_down.lock();
+                if kb.Flags & (RI_KEY_BREAK as u16) != 0 {
+                    keys.remove(&k);
+                } else {
+                    keys.insert(k);
                 }
             }
-            _ => {}
         }
         Ok(())
     }
@@ -135,6 +155,7 @@ impl RawInputManager {
             0x25 => Left, 0x27 => Right, 0x26 => Up, 0x28 => Down,
             0x0D => Enter, 0x08 => Backspace, 0x2E => Delete, 0x2D => Insert,
             0x24 => Home, 0x23 => End, 0x21 => PageUp, 0x22 => PageDown,
+            0xDB => Oem4, 0xDD => Oem6,
             _ => return None,
         })
     }

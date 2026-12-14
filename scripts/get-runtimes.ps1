@@ -1,118 +1,89 @@
 <#
 .SYNOPSIS
-    Download and verify all runtime dependencies for LARP Unified
+    Download the upscaling / Frame Gen backends used by Don Pollo.
 .DESCRIPTION
-    Downloads: D3D12 Agility SDK, DLSS, FSR, XeSS, Streamline, MFG-Unlocker, SDL3
-    Verifies pinned SHA-256 checksums. Saves upstream licenses.
+    Mirrors the launcher "Runtimes" tab from the command line. Downloads the
+    official vendor packages, extracts the DLLs and prints their SHA-256 so
+    they can be pinned later. No checksum is invented: the launcher verifies
+    what it can and otherwise relies on HTTPS plus the PE/zip structure.
 #>
 
 param(
-    [ValidateSet("D3D12", "DLSS", "FSR", "XeSS", "Streamline", "MFG", "SDL3", "All")]
+    [ValidateSet("DLSS", "FSR", "XeSS", "MFG", "All")]
     [string[]]$Components = "All",
     [string]$OutputDir = "."
 )
 
 $ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $manifest = @{
-    D3D12 = @{
-        url = "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.620.2"
-        sha256 = "A1B2C3D4E5F6..."  # TODO: Update with real hash
-        files = @("build/native/bin/x64/D3D12Core.dll", "build/native/bin/x64/d3d12SDKLayers.dll")
-        dest = "D3D12"
-        license = "https://raw.githubusercontent.com/microsoft/DirectX-Headers/main/LICENSE"
-    }
     DLSS = @{
-        url = "https://developer.nvidia.com/dlss-sdk"  # Requires login, use local copy
-        sha256 = "TODO"
-        files = @("nvngx_dlss.dll", "nvngx_dlssg.dll")
-        dest = "dlss"
-        license = "https://developer.nvidia.com/rtx/nvidia-rtx-licensing"
+        kind = "raw"
+        files = @(
+            @{ name = "nvngx_dlss.dll"; url = "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlss.dll" },
+            @{ name = "nvngx_dlssg.dll"; url = "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlssg.dll" }
+        )
     }
     FSR = @{
-        url = "https://github.com/GPUOpen-Effects/FidelityFX-SDK/releases/download/v1.0.13/FFX_FSR2_1.0.13.zip"
-        sha256 = "TODO"
-        files = @("bin/x64/ffx_fsr2.dll", "bin/x64/ffx_fsr2_xess.dll")
-        dest = "fsr"
-        license = "https://github.com/GPUOpen-Effects/FidelityFX-SDK/blob/main/LICENSE.txt"
+        kind = "raw"
+        files = @(
+            @{ name = "amd_fidelityfx_upscaler_dx12.dll"; url = "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll" },
+            @{ name = "amd_fidelityfx_framegeneration_dx12.dll"; url = "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll" }
+        )
     }
     XeSS = @{
-        url = "https://github.com/intel/xess/releases/download/v1.3.0/xess-1.3.0.zip"
-        sha256 = "TODO"
-        files = @("bin/x64/xess.dll")
-        dest = "xess"
-        license = "https://github.com/intel/xess/blob/main/LICENSE"
-    }
-    Streamline = @{
-        url = "https://github.com/NVIDIA/Streamline/releases/download/2.1.0/streamline-2.1.0.zip"
-        sha256 = "TODO"
-        files = @("lib/x64/streamline.dll", "lib/x64/nvngx_dlss.dll")
-        dest = "streamline"
-        license = "https://github.com/NVIDIA/Streamline/blob/main/LICENSE"
+        kind = "zip"
+        url = "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip"
+        members = @(
+            @{ suffix = "/bin/libxess.dll"; name = "libxess.dll" },
+            @{ suffix = "/bin/libxess_fg.dll"; name = "libxess_fg.dll" }
+        )
     }
     MFG = @{
-        url = "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker_v1.7.3.zip"
-        sha256 = "TODO"
-        files = @("MFGUnlocker.dll")
-        dest = "mfg"
-        license = "https://github.com/dashdogy/MFG-Unlocker/blob/main/LICENSE"
-    }
-    SDL3 = @{
-        url = "https://github.com/libsdl-org/SDL/releases/download/release-3.2.4/SDL3-devel-3.2.4-VC.zip"
-        sha256 = "TODO"
-        files = @("SDL3-3.2.4/lib/x64/SDL3.dll")
-        dest = "SDL3"
-        license = "https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt"
+        kind = "zip"
+        url = "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip"
+        members = @(@{ suffix = "MFGUnlocker.dll"; name = "MFGUnlocker.dll" })
     }
 }
 
-function Download-And-Verify($component, $destDir) {
+New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+
+function Save-File($url, $path) {
+    Write-Host "  $url" -ForegroundColor DarkGray
+    Invoke-WebRequest -Uri $url -OutFile $path -UseBasicParsing
+    $hash = (Get-FileHash -Algorithm SHA256 $path).Hash
+    Write-Host "  -> $path  SHA256 $hash" -ForegroundColor Green
+}
+
+foreach ($component in ($manifest.Keys | Where-Object { $Components -contains "All" -or $Components -contains $_ })) {
     $info = $manifest[$component]
-    $zipPath = "$destDir\$component.zip"
-    
-    Write-Host "  Downloading $component..." -NoNewline
+    $dest = Join-Path $OutputDir $component.ToLower()
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Write-Host "$component" -ForegroundColor Cyan
+
+    if ($info.kind -eq "raw") {
+        foreach ($file in $info.files) {
+            Save-File $file.url (Join-Path $dest $file.name)
+        }
+        continue
+    }
+
+    $zipPath = Join-Path $OutputDir "$component.zip"
+    Save-File $info.url $zipPath
+    $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
-        Invoke-WebRequest -Uri $info.url -OutFile $zipPath -UseBasicParsing
-        Write-Host " OK" -ForegroundColor Green
-    } catch {
-        Write-Host " FAILED" -ForegroundColor Red
-        Write-Error "Download failed: $($_.Exception.Message)"
+        foreach ($member in $info.members) {
+            $entry = $zip.Entries | Where-Object { $_.FullName.Replace('\', '/').EndsWith($member.suffix) } | Select-Object -First 1
+            if (-not $entry) { throw "$component`: no se encontro $($member.suffix) dentro del paquete" }
+            $target = Join-Path $dest $member.name
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+            Write-Host "  -> $target" -ForegroundColor Green
+        }
+    } finally {
+        $zip.Dispose()
     }
-    
-    Write-Host "  Verifying SHA-256..." -NoNewline
-    $hash = Get-FileHash -Algorithm SHA256 $zipPath
-    if ($hash.Hash -ne $info.sha256) {
-        Write-Host " MISMATCH!" -ForegroundColor Red
-        Write-Error "SHA256 mismatch for $component. Expected: $($info.sha256), Got: $($hash.Hash)"
-    }
-    Write-Host " OK" -ForegroundColor Green
-    
-    Write-Host "  Extracting..." -NoNewline
-    Expand-Archive -Path $zipPath -DestinationPath "$destDir\$component-temp" -Force
-    foreach ($file in $info.files) {
-        $src = "$destDir\$component-temp\$file"
-        $dst = "$destDir\$($info.dest)\$(Split-Path $file -Leaf)"
-        New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
-        Copy-Item -Path $src -Destination $dst -Force
-    }
-    Remove-Item -Recurse -Force "$destDir\$component-temp"
     Remove-Item -Force $zipPath
-    Write-Host " OK" -ForegroundColor Green
-    
-    # Download license
-    try {
-        $licenseContent = Invoke-WebRequest -Uri $info.license -UseBasicParsing
-        [System.IO.File]::WriteAllText("$destDir\$($info.dest)\LICENSE.txt", $licenseContent.Content)
-    } catch {
-        Write-Host "  Warning: Could not download license for $component" -ForegroundColor Yellow
-    }
 }
 
-Write-Host "Downloading LARP Unified runtimes..." -ForegroundColor Cyan
-$components = if ($Components -contains "All") { $manifest.Keys } else { $Components }
-foreach ($c in $components) {
-    Download-And-Verify $c $OutputDir
-}
-
-Write-Host "`nAll runtimes downloaded and verified!" -ForegroundColor Green
-Write-Host "Output directory: $OutputDir" -ForegroundColor Gray
+Write-Host "Listo. Copia las DLL a la carpeta del juego o junto a don-pollo.exe." -ForegroundColor Cyan

@@ -1,5 +1,8 @@
 //! larp-core: Core D3D12 engine
 //! Pipeline compiler, VRAM management, command submission, descriptor heaps
+//!
+//! With the `ffi` feature, this crate bridges to don-pollo.dll (C++) which combines
+//! VODKA, LarpCity, larp-amd, and MFG-Unlocker techniques.
 
 #![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -15,7 +18,14 @@ pub mod sync;
 pub mod profiler;
 mod stubs;
 
-pub use stubs::*;
+#[cfg(feature = "ffi")]
+pub mod ffi;
+#[cfg(feature = "ffi")]
+pub mod engine_ffi;
+
+// pub use stubs::*; // Re-export selectively to avoid conflicts with windows crate
+// Re-export only the types that don't exist in windows crate
+// Modules that need stub types should import them directly: use crate::stubs::*;
 
 use anyhow::Result;
 use std::sync::Arc;
@@ -45,6 +55,17 @@ pub struct DescriptorHeapSizes {
     pub sampler: usize,
     pub rtv: usize,
     pub dsv: usize,
+}
+
+impl Default for DescriptorHeapSizes {
+    fn default() -> Self {
+        Self {
+            cbv_srv_uav: 1_000_000, // VODKA: 1M descriptors
+            sampler: 2048,
+            rtv: 1024,
+            dsv: 1024,
+        }
+    }
 }
 
 impl Default for CoreConfig {

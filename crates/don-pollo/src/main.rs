@@ -66,6 +66,12 @@ async fn main() -> Result<()> {
             resolution,
             upscaler,
             frame_gen,
+            fullscreen,
+            vsync,
+            fps_limit,
+            reflex,
+            hdr,
+            ultrawide,
         } => {
             config.game_path = game_exe;
             if let Some(c) = console {
@@ -85,6 +91,46 @@ async fn main() -> Result<()> {
             if let Some(fg) = frame_gen {
                 config.frame_gen = !matches!(fg.as_str(), "off" | "0" | "false");
                 config.frame_gen_mode = fg;
+            }
+            if fullscreen {
+                config.fullscreen = true;
+            }
+            if vsync {
+                config.vsync = true;
+            }
+            if let Some(fps) = fps_limit {
+                config.fps_limit = Some(fps);
+            }
+            if reflex {
+                config.reflex = true;
+            }
+            if hdr {
+                config.hdr = true;
+            }
+            if ultrawide {
+                config.ultrawide = true;
+            }
+
+            // Forward the resolved settings to the injected hook DLL through
+            // the inherited LARP_* environment block.
+            std::env::set_var("LARP_RESOLUTION", format!("{}x{}", config.resolution.0, config.resolution.1));
+            std::env::set_var("LARP_UPSCALER", &config.upscaler);
+            std::env::set_var(
+                "LARP_FRAME_GENERATION",
+                if config.frame_gen { config.frame_gen_mode.as_str() } else { "off" },
+            );
+            std::env::set_var(
+                "LARP_CONSOLE",
+                match config.console {
+                    SeriesPreset::SeriesS => "series-s",
+                    SeriesPreset::SeriesX => "series-x",
+                },
+            );
+            std::env::set_var("LARP_REFLEX", if config.reflex { "1" } else { "0" });
+            std::env::set_var("LARP_HDR", if config.hdr { "1" } else { "0" });
+            std::env::set_var("LARP_ULTRAWIDE", if config.ultrawide { "1" } else { "0" });
+            if let Some(fps) = config.fps_limit {
+                std::env::set_var("LARP_FRAME_RATE", fps.to_string());
             }
 
             save_config(&config)?;

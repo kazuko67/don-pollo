@@ -6,7 +6,7 @@ use larp_core::device::Device;
 use anyhow::Result;
 use std::sync::Arc;
 use libloading::{Library, Symbol};
-use d3d12::Resource;
+use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 pub struct MvfgUpscaler {
     lib: Option<Library>,
@@ -15,6 +15,11 @@ pub struct MvfgUpscaler {
     quality: UpscalerQuality,
     output_size: (u32, u32),
 }
+
+// The MVFG context is opaque native state; access is serialized by the
+// manager's write lock, so the wrapper can move between threads.
+unsafe impl Send for MvfgUpscaler {}
+unsafe impl Sync for MvfgUpscaler {}
 
 impl MvfgUpscaler {
     pub fn new() -> Self {
@@ -59,8 +64,8 @@ impl Upscaler for MvfgUpscaler {
         Ok(())
     }
     
-    async fn upscale(&mut self, _cmd_list: &dyn d3d12::CommandList, params: UpscalerFrameParams) -> Result<UpscalerResult> {
-        Ok(UpscalerResult { output: params.color, render_size: params.output_size, sharpeness: 0.0 })
+    async fn upscale(&mut self, _cmd_list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7, params: UpscalerFrameParams) -> Result<UpscalerResult> {
+        Ok(UpscalerResult { output: params.color, render_size: self.output_size, sharpeness: 0.0 })
     }
     
     fn set_quality(&mut self, quality: UpscalerQuality) {

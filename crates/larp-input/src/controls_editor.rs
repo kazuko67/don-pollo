@@ -3,7 +3,7 @@
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
 use std::collections::HashMap;
-use crate::{InputConfig, KeyCode, KeyBindings};
+use crate::{InputConfig, InputState, KeyCode, KeyBindings};
 
 /// Live controls editor state
 pub struct ControlsEditor {

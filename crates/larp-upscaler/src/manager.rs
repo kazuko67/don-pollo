@@ -12,6 +12,7 @@ use larp_core::device::Device;
 use anyhow::Result;
 use std::sync::Arc;
 use parking_lot::RwLock;
+use tracing::{info, warn};
 
 /// Upscaler manager - handles initialization, switching, and frame submission
 pub struct UpscalerManager {
@@ -38,7 +39,7 @@ impl UpscalerManager {
             Self::select_best_backend(&available, &device)
         };
         
-        let upscaler = UpscalerFactory::create(backend);
+        let mut upscaler = UpscalerFactory::create(backend);
         
         // Initialize
         upscaler.initialize(device.clone(), config.clone()).await?;
@@ -111,20 +112,22 @@ impl UpscalerManager {
         UpscalerBackend::None
     }
 
-    pub async fn upscale(&self, cmd_list: &dyn d3d12::CommandList, params: UpscalerFrameParams) -> Result<UpscalerResult> {
-        self.current.read().upscale(cmd_list, params).await
+    pub async fn upscale(&self, cmd_list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7, params: UpscalerFrameParams) -> Result<UpscalerResult> {
+        // `upscale` mutates backend state (frame counters, NGX/FSR contexts),
+        // so it needs exclusive access to the current backend.
+        self.current.write().upscale(cmd_list, params).await
     }
 
     pub fn set_quality(&self, quality: UpscalerQuality) {
         *self.quality.write() = quality;
-        self.current.read().set_quality(quality);
+        self.current.write().set_quality(quality);
     }
 
     pub fn quality(&self) -> UpscalerQuality {
         *self.quality.read()
     }
 
-    pub fn set_backend(&self, backend: UpscalerBackend) -> Result<()> {
+    pub async fn set_backend(&self, backend: UpscalerBackend) -> Result<()> {
         if !self.available_backends.read().contains(&backend) {
             return Err(anyhow::anyhow!("Backend {:?} not available", backend));
         }
@@ -140,7 +143,7 @@ impl UpscalerManager {
             streamline_path: None,
         };
         
-        let upscaler = UpscalerFactory::create(backend);
+        let mut upscaler = UpscalerFactory::create(backend);
         upscaler.initialize(self.device.clone(), config).await?;
         
         *self.current.write() = upscaler;
@@ -168,6 +171,6 @@ impl UpscalerManager {
     }
 
     pub fn shutdown(&self) -> Result<()> {
-        self.current.read().shutdown()
+        self.current.write().shutdown()
     }
 }

@@ -6,7 +6,6 @@ use crate::vram::VramManager;
 use crate::descriptor::DescriptorManager;
 use crate::stubs::*;
 use anyhow::{Result, Context};
-use d3d12::*;
 use windows::Win32::Graphics::Direct3D12::{
     ID3D12Device10, ID3D12PipelineState,
     D3D12_PIPELINE_STATE_FLAGS, D3D12_PRIMITIVE_TOPOLOGY_TYPE,
@@ -17,7 +16,7 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_BLEND, D3D12_BLEND_OP,
     D3D12_CONSERVATIVE_RASTERIZATION_MODE,
 };
-use windows::Win32::Graphics::Dxgi::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
+use crate::stubs::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 use std::sync::{Arc, Mutex};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -324,11 +323,14 @@ pub struct PsoKey {
     pub depth_stencil_state: DepthStencilStateDesc,
     pub input_layout: InputLayoutDesc,
     pub primitive_topology: PrimitiveTopology,
-    pub render_target_formats: Vec<DXGI_FORMAT>,
-    pub depth_stencil_format: Option<DXGI_FORMAT>,
-    pub sample_desc: DXGI_SAMPLE_DESC,
+    // Raw enum values: `windows` newtypes do not implement Hash, and this key
+    // is used as a HashMap key.
+    pub render_target_formats: Vec<i32>,
+    pub depth_stencil_format: Option<i32>,
+    pub sample_count: u32,
+    pub sample_quality: u32,
     pub node_mask: u32,
-    pub flags: D3D12_PIPELINE_STATE_FLAGS,
+    pub flags: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -396,7 +398,8 @@ pub struct InputLayoutDesc {
 pub struct InputElementDesc {
     pub semantic_name: String,
     pub semantic_index: u32,
-    pub format: DXGI_FORMAT,
+    /// Raw `DXGI_FORMAT` value (newtype does not implement Hash).
+    pub format: i32,
     pub input_slot: u32,
     pub aligned_byte_offset: u32,
     pub input_slot_class: InputClassificationKey,

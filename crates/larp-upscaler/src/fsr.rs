@@ -5,8 +5,9 @@ use async_trait::async_trait;
 use larp_core::device::Device;
 use anyhow::Result;
 use std::sync::Arc;
+use std::ffi::c_void;
 use libloading::{Library, Symbol};
-use d3d12::Resource;
+use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 pub struct FsrUpscaler {
     lib: Option<Library>,
@@ -15,6 +16,11 @@ pub struct FsrUpscaler {
     quality: UpscalerQuality,
     output_size: (u32, u32),
 }
+
+// The FSR2 context is opaque state owned by the FFX library; every call that
+// touches it goes through `&mut self` behind the manager's write lock.
+unsafe impl Send for FsrUpscaler {}
+unsafe impl Sync for FsrUpscaler {}
 
 impl FsrUpscaler {
     pub fn new() -> Self {
@@ -38,6 +44,11 @@ impl FsrUpscaler {
             self.lib = Some(Library::new(&lib_path)?);
         }
         Ok(())
+    }
+
+    pub async fn check_availability(_device: &Device) -> bool {
+        std::path::Path::new("ffx_fsr2.dll").exists()
+            || std::path::Path::new("bin/fsr/ffx_fsr2.dll").exists()
     }
 }
 
@@ -66,9 +77,9 @@ impl Upscaler for FsrUpscaler {
         Ok(())
     }
     
-    async fn upscale(&mut self, _cmd_list: &d3d12::CommandList, params: UpscalerFrameParams) -> Result<UpscalerResult> {
+    async fn upscale(&mut self, _cmd_list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7, params: UpscalerFrameParams) -> Result<UpscalerResult> {
         if !self.initialized {
-            return Ok(UpscalerResult { output: params.color, render_size: params.output_size, sharpeness: 0.0 });
+            return Ok(UpscalerResult { output: params.color, render_size: self.output_size, sharpeness: 0.0 });
         }
         
         // ffxFsr2ContextDispatch

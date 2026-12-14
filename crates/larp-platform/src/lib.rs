@@ -89,6 +89,19 @@ impl PlatformPaths {
         paths.pressure_vessel_root = Some(PathBuf::from("/run/pressure-vessel"));
         Ok(paths)
     }
+
+    // The `Platform` enum is shared by every target; on non-Linux builds the
+    // Linux variants must still resolve, so they report a clear error instead
+    // of failing to compile.
+    #[cfg(not(target_os = "linux"))]
+    fn linux_proton() -> Result<Self> {
+        anyhow::bail!("Linux/Proton paths are only available on Linux")
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn steamos() -> Result<Self> {
+        anyhow::bail!("SteamOS paths are only available on Linux")
+    }
 }
 
 /// Platform capabilities

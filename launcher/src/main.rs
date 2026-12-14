@@ -1,6 +1,9 @@
 //! Don Pollo Launcher - Entry point.
 
-use tauri::{Manager, State};
+// En release, usa el subsistema de Windows para no abrir una consola.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use tauri::Manager;
 
 mod commands;
 mod state;
@@ -40,23 +43,17 @@ fn main() {
         .setup(|app| {
             let state = LauncherState::new();
             app.manage(state);
-
-            // Auto-apply recommended on startup
-            let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                if let Some(state) = handle.try_state::<LauncherState>() {
-                    state.apply_recommended();
-                }
-            });
-
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             // Start tab
+            commands::get_launcher_state,
             commands::get_gpu_info,
             commands::select_game_folder,
+            commands::set_game_path,
             commands::apply_recommended_settings,
             commands::launch_game,
+            commands::stop_game,
 
             // Graphics tab
             commands::get_graphics_settings,
@@ -64,13 +61,12 @@ fn main() {
             commands::get_available_resolutions,
             commands::get_upscaler_options,
             commands::get_framegen_options,
+            commands::get_console_options,
 
             // Controls tab
             commands::get_controls_settings,
             commands::update_controls_settings,
-            commands::get_key_bindings,
-            commands::update_key_binding,
-            commands::reset_key_bindings,
+            commands::get_gamepads,
 
             // Problems tab
             commands::get_problems_list,
@@ -88,13 +84,22 @@ fn main() {
 
             // Saves tab
             commands::get_saves_info,
-            commands::migrate_saves,
+            commands::import_saves,
             commands::backup_saves,
+            commands::list_backups,
+            commands::restore_backup,
 
             // Diagnostics tab
+            commands::get_system_stats,
+            commands::read_latest_log,
             commands::zip_logs,
-            commands::get_performance_stats,
             commands::prepare_shaders,
+            commands::open_logs_folder,
+            commands::open_data_folder,
+
+            // Updates
+            commands::check_update,
+            commands::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

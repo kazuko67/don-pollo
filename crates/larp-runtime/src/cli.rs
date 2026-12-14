@@ -43,6 +43,24 @@ pub enum Commands {
         
         #[arg(long, help = "Frame generation (on/off/2x/3x/4x)")]
         frame_gen: Option<String>,
+
+        #[arg(long, help = "Launch in fullscreen mode")]
+        fullscreen: bool,
+
+        #[arg(long, help = "Enable V-Sync")]
+        vsync: bool,
+
+        #[arg(long, help = "Frame rate cap (FPS)")]
+        fps_limit: Option<u32>,
+
+        #[arg(long, help = "Enable low-latency frame pacing (SetMaximumFrameLatency)")]
+        reflex: bool,
+
+        #[arg(long, help = "Request HDR output")]
+        hdr: bool,
+
+        #[arg(long, help = "Request ultrawide aspect handling")]
+        ultrawide: bool,
     },
     
     /// Configure NVIDIA shader cache profile

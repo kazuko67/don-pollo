@@ -1,8 +1,9 @@
 //! NVIDIA Driver Cache Trimmer (Gimzzy v3 drivercache)
 
 use anyhow::Result;
-use windows::Win32::System::Diagnostics::Debug::*;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Memory::*;
+use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
 use windows::Win32::System::Threading::*;
 
 /// NVIDIA DXCache Working Set Trimmer
@@ -28,7 +29,12 @@ impl DriverCache {
     /// Set process working set size limits
     pub fn set_working_set_limits(&self, min: usize, max: usize) -> Result<()> {
         unsafe {
-            SetProcessWorkingSetSizeEx(self.process_handle, min, max, 0)?;
+            SetProcessWorkingSetSizeEx(
+                self.process_handle,
+                min,
+                max,
+                SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+            )?;
         }
         Ok(())
     }

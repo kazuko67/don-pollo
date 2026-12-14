@@ -5,7 +5,6 @@ use crate::vram::VramManager;
 use crate::descriptor::DescriptorManager;
 use crate::stubs::*;
 use anyhow::Result;
-use d3d12::*;
 
 // Import everything from stubs
 use super::stubs::*;
@@ -16,6 +15,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFIN
 use windows_core::Interface;
 use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
 use std::collections::VecDeque;
+use std::mem::ManuallyDrop;
 use parking_lot::{Mutex as ParkingMutex, RwLock};
 use crossbeam::queue::SegQueue;
 use tracing::{debug, trace};
@@ -26,6 +26,8 @@ use bytemuck::{Pod, Zeroable};
 pub struct FrameContext {
     pub frame_index: u64,
     pub command_allocator: ID3D12CommandAllocator,
+    pub compute_allocator: ID3D12CommandAllocator,
+    pub copy_allocator: ID3D12CommandAllocator,
     pub graphics_list: ID3D12GraphicsCommandList7,
     pub compute_list: ID3D12GraphicsCommandList7,
     pub copy_list: ID3D12GraphicsCommandList7,
@@ -46,7 +48,6 @@ pub struct DescriptorHeapSet {
 }
 
 /// Dynamic buffer arena for per-frame data
-#[derive(Clone)]
 pub struct DynamicBufferArena {
     pub buffer: ID3D12Resource,
     pub offset: std::sync::atomic::AtomicU64,
@@ -54,7 +55,19 @@ pub struct DynamicBufferArena {
     pub mapped_ptr: *mut std::ffi::c_void,
 }
 
+impl Clone for DynamicBufferArena {
+    fn clone(&self) -> Self {
+        Self {
+            buffer: self.buffer.clone(),
+            offset: std::sync::atomic::AtomicU64::new(self.offset.load(Ordering::Relaxed)),
+            size: self.size,
+            mapped_ptr: self.mapped_ptr,
+        }
+    }
+}
+
 /// Barrier batching for efficient resource transitions
+#[derive(Clone)]
 pub struct BarrierBatch {
     barriers: Vec<D3D12_RESOURCE_BARRIER>,
     flush_threshold: usize,
@@ -79,12 +92,12 @@ impl BarrierBatch {
             Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
             Anonymous: D3D12_RESOURCE_BARRIER_Anonymous {
-                Transition: D3D12_RESOURCE_TRANSITION_BARRIER {
-                    pResource: Some(resource.clone()),
+                Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                    pResource: ManuallyDrop::new(Some(resource.clone())),
                     StateBefore: before,
                     StateAfter: after,
                     Subresource: subresource,
-                },
+                }),
             },
         });
     }
@@ -94,9 +107,9 @@ impl BarrierBatch {
             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
             Anonymous: D3D12_RESOURCE_BARRIER_Anonymous {
-                UAV: D3D12_RESOURCE_UAV_BARRIER {
-                    pResource: Some(resource.clone()),
-                },
+                UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                    pResource: ManuallyDrop::new(Some(resource.clone())),
+                }),
             },
         });
     }
@@ -106,10 +119,10 @@ impl BarrierBatch {
             Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
             Anonymous: D3D12_RESOURCE_BARRIER_Anonymous {
-                Aliasing: D3D12_RESOURCE_ALIASING_BARRIER {
-                    pResourceBefore: before.cloned(),
-                    pResourceAfter: Some(after.clone()),
-                },
+                Aliasing: ManuallyDrop::new(D3D12_RESOURCE_ALIASING_BARRIER {
+                    pResourceBefore: ManuallyDrop::new(before.cloned()),
+                    pResourceAfter: ManuallyDrop::new(Some(after.clone())),
+                }),
             },
         });
     }
@@ -241,41 +254,35 @@ impl CommandQueue {
         // Create direct queue
         let direct_desc = D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-            Priority: D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+            Priority: D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0,
             Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
             NodeMask: 1,
         };
-        let mut direct_queue: Option<ID3D12CommandQueue> = None;
-        unsafe { device.device.CreateCommandQueue(&direct_desc, &mut direct_queue)? };
-        let direct_queue = direct_queue.ok_or_else(|| anyhow::anyhow!("CreateCommandQueue returned None"))?;
+        let direct_queue: ID3D12CommandQueue = unsafe { device.device.CreateCommandQueue(&direct_desc)? };
 
         // Create compute queue
         let compute_desc = D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_COMPUTE,
-            Priority: D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+            Priority: D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0,
             Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
             NodeMask: 1,
         };
-        let mut compute_queue: Option<ID3D12CommandQueue> = None;
-        unsafe { device.device.CreateCommandQueue(&compute_desc, &mut compute_queue)? };
-        let compute_queue = compute_queue.ok_or_else(|| anyhow::anyhow!("CreateCommandQueue returned None"))?;
+        let compute_queue: ID3D12CommandQueue = unsafe { device.device.CreateCommandQueue(&compute_desc)? };
 
         // Create copy queue
         let copy_desc = D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_COPY,
-            Priority: D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+            Priority: D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0,
             Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
             NodeMask: 1,
         };
-        let mut copy_queue: Option<ID3D12CommandQueue> = None;
-        unsafe { device.device.CreateCommandQueue(&copy_desc, &mut copy_queue)? };
-        let copy_queue = copy_queue.ok_or_else(|| anyhow::anyhow!("CreateCommandQueue returned None"))?;
+        let copy_queue: ID3D12CommandQueue = unsafe { device.device.CreateCommandQueue(&copy_desc)? };
 
         // Create fences
-        let mut frame_fences = [
-            unsafe { device.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? }.unwrap(),
-            unsafe { device.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? }.unwrap(),
-            unsafe { device.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? }.unwrap(),
+        let frame_fences = [
+            unsafe { device.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? },
+            unsafe { device.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? },
+            unsafe { device.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? },
         ];
         
         let fence_event = unsafe { CreateEventW(None, false, false, None)? };
@@ -322,49 +329,42 @@ impl CommandQueue {
     }
 
     fn create_frame_context(&self, frame_index: u64) -> FrameContext {
-        let allocator_desc = D3D12_COMMAND_ALLOCATOR_DESC {
-            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-        };
-        
-        let mut command_allocator: Option<ID3D12CommandAllocator> = None;
-        unsafe { self.device.device.CreateCommandAllocator(&allocator_desc, &mut command_allocator) }.unwrap();
-        let command_allocator = command_allocator.unwrap();
-        
-        let mut graphics_list: Option<ID3D12GraphicsCommandList7> = None;
-        unsafe { 
+        // D3D12 requires one allocator per command-list type: an allocator is
+        // tied to the queue type it feeds and cannot be shared between DIRECT,
+        // COMPUTE and COPY lists.
+        let command_allocator: ID3D12CommandAllocator =
+            unsafe { self.device.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }.unwrap();
+        let compute_allocator: ID3D12CommandAllocator =
+            unsafe { self.device.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE) }.unwrap();
+        let copy_allocator: ID3D12CommandAllocator =
+            unsafe { self.device.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY) }.unwrap();
+
+        let graphics_list: ID3D12GraphicsCommandList7 = unsafe {
             self.device.device.CreateCommandList(
                 0,
                 D3D12_COMMAND_LIST_TYPE_DIRECT,
                 &command_allocator,
-                None,
-                &mut graphics_list,
+                None::<&ID3D12PipelineState>,
             )
         }.unwrap();
-        let graphics_list = graphics_list.unwrap();
-        
-        let mut compute_list: Option<ID3D12GraphicsCommandList7> = None;
-        unsafe { 
+
+        let compute_list: ID3D12GraphicsCommandList7 = unsafe {
             self.device.device.CreateCommandList(
                 0,
                 D3D12_COMMAND_LIST_TYPE_COMPUTE,
-                &command_allocator,
-                None,
-                &mut compute_list,
+                &compute_allocator,
+                None::<&ID3D12PipelineState>,
             )
         }.unwrap();
-        let compute_list = compute_list.unwrap();
-        
-        let mut copy_list: Option<ID3D12GraphicsCommandList7> = None;
-        unsafe { 
+
+        let copy_list: ID3D12GraphicsCommandList7 = unsafe {
             self.device.device.CreateCommandList(
                 0,
                 D3D12_COMMAND_LIST_TYPE_COPY,
-                &command_allocator,
-                None,
-                &mut copy_list,
+                &copy_allocator,
+                None::<&ID3D12PipelineState>,
             )
         }.unwrap();
-        let copy_list = copy_list.unwrap();
         
         // Create descriptor heaps for this frame
         let descriptor_heaps = self.create_descriptor_heaps();
@@ -378,6 +378,8 @@ impl CommandQueue {
         FrameContext {
             frame_index,
             command_allocator,
+            compute_allocator,
+            copy_allocator,
             graphics_list,
             compute_list,
             copy_list,
@@ -397,9 +399,9 @@ impl CommandQueue {
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
             NodeMask: 1,
         };
-        let mut cbv_srv_uav: Option<ID3D12DescriptorHeap> = None;
-        unsafe { self.device.device.CreateDescriptorHeap(&cbv_srv_uav_desc, &mut cbv_srv_uav) }.unwrap();
-        
+        let cbv_srv_uav: ID3D12DescriptorHeap =
+            unsafe { self.device.device.CreateDescriptorHeap(&cbv_srv_uav_desc) }.unwrap();
+
         // Create sampler heap
         let sampler_desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
@@ -407,9 +409,9 @@ impl CommandQueue {
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
             NodeMask: 1,
         };
-        let mut sampler: Option<ID3D12DescriptorHeap> = None;
-        unsafe { self.device.device.CreateDescriptorHeap(&sampler_desc, &mut sampler) }.unwrap();
-        
+        let sampler: ID3D12DescriptorHeap =
+            unsafe { self.device.device.CreateDescriptorHeap(&sampler_desc) }.unwrap();
+
         // Create RTV heap
         let rtv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
@@ -417,9 +419,9 @@ impl CommandQueue {
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
             NodeMask: 1,
         };
-        let mut rtv: Option<ID3D12DescriptorHeap> = None;
-        unsafe { self.device.device.CreateDescriptorHeap(&rtv_desc, &mut rtv) }.unwrap();
-        
+        let rtv: ID3D12DescriptorHeap =
+            unsafe { self.device.device.CreateDescriptorHeap(&rtv_desc) }.unwrap();
+
         // Create DSV heap
         let dsv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
@@ -427,14 +429,14 @@ impl CommandQueue {
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
             NodeMask: 1,
         };
-        let mut dsv: Option<ID3D12DescriptorHeap> = None;
-        unsafe { self.device.device.CreateDescriptorHeap(&dsv_desc, &mut dsv) }.unwrap();
-        
+        let dsv: ID3D12DescriptorHeap =
+            unsafe { self.device.device.CreateDescriptorHeap(&dsv_desc) }.unwrap();
+
         DescriptorHeapSet {
-            cbv_srv_uav: cbv_srv_uav.unwrap(),
-            sampler: sampler.unwrap(),
-            rtv: rtv.unwrap(),
-            dsv: dsv.unwrap(),
+            cbv_srv_uav,
+            sampler,
+            rtv,
+            dsv,
         }
     }
 
@@ -491,9 +493,11 @@ impl CommandQueue {
     fn reset_frame_context(&self, ctx: &mut FrameContext) {
         unsafe {
             ctx.command_allocator.Reset().ok();
+            ctx.compute_allocator.Reset().ok();
+            ctx.copy_allocator.Reset().ok();
             ctx.graphics_list.Reset(&ctx.command_allocator, None).ok();
-            ctx.compute_list.Reset(&ctx.command_allocator, None).ok();
-            ctx.copy_list.Reset(&ctx.command_allocator, None).ok();
+            ctx.compute_list.Reset(&ctx.compute_allocator, None).ok();
+            ctx.copy_list.Reset(&ctx.copy_allocator, None).ok();
         }
         ctx.dynamic_buffers.offset.store(0, Ordering::Relaxed);
         ctx.barrier_batch.barriers.clear();
@@ -598,9 +602,7 @@ impl DescriptorAllocator {
             NodeMask: 1,
         };
         
-        let mut heap: Option<ID3D12DescriptorHeap> = None;
-        unsafe { device.device.CreateDescriptorHeap(&heap_desc, &mut heap)? };
-        let heap = heap.ok_or_else(|| anyhow::anyhow!("CreateDescriptorHeap returned None"))?;
+        let heap: ID3D12DescriptorHeap = unsafe { device.device.CreateDescriptorHeap(&heap_desc)? };
         let descriptor_size = unsafe { device.device.GetDescriptorHandleIncrementSize(heap_type) };
         
         // Initialize free slots

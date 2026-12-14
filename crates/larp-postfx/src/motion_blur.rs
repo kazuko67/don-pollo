@@ -3,7 +3,7 @@
 use anyhow::Result;
 use larp_core::device::Device;
 use std::sync::Arc;
-use d3d12::CommandList;
+use windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7;
 
 pub struct MotionBlurStrip {
     device: Arc<Device>,
@@ -18,7 +18,7 @@ impl MotionBlurStrip {
         })
     }
 
-    pub fn apply(&self, _cmd_list: &dyn CommandList) -> Result<()> {
+    pub fn apply(&self, _cmd_list: &ID3D12GraphicsCommandList7) -> Result<()> {
         // This would bind the zero-motion-blur shader
         // The shader replaces the motion blur composite pass
         // PS_EarlyComposite_MotionBlur_* -> returns original color

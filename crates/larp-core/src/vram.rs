@@ -4,52 +4,11 @@
 use crate::device::Device;
 use crate::stubs::*;
 use anyhow::Result;
-use d3d12::*;
 
 // Only import types that actually exist in windows 0.58
-use windows::Win32::Graphics::Direct3D12::{
-    ID3D12Device10, ID3D12Heap, ID3D12Resource, ID3D12CommandQueue,
-    ID3D12CommandAllocator, ID3D12GraphicsCommandList7, ID3D12CommandList,
-    ID3D12DescriptorHeap, ID3D12Fence, ID3D12QueryHeap,
-    ID3D12StateObject, ID3D12StateObjectProperties,
-    D3D12_HEAP_TYPE, D3D12_HEAP_FLAGS, D3D12_CPU_PAGE_PROPERTY,
-    D3D12_MEMORY_POOL, D3D12_RESOURCE_DIMENSION, D3D12_TEXTURE_LAYOUT,
-    D3D12_RESOURCE_FLAGS, D3D12_RESOURCE_STATES,
-    D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
-    D3D12_HEAP_FLAG_ALLOW_ALL_BUFFERS_AND_TEXTURES,
-    D3D12_HEAP_FLAG_ALLOW_ONLY_RTAS, D3D12_HEAP_FLAG_ALLOW_DISPLAY,
-    D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES,
-    D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
-    D3D12_COMMAND_QUEUE_FLAGS, D3D12_COMMAND_QUEUE_DESC,
-    D3D12_COMMAND_ALLOCATOR_DESC,
-    D3D12_FENCE_FLAG_NONE, D3D12_FENCE_FLAG_SHARED,
-    D3D12_DESCRIPTOR_HEAP_TYPE, D3D12_DESCRIPTOR_HEAP_FLAGS,
-    D3D12_DESCRIPTOR_HEAP_DESC,
-    D3D12_QUERY_HEAP_TYPE, D3D12_QUERY_HEAP_DESC,
-    D3D12_SHADER_BYTECODE, D3D12_EXPORT_DESC, D3D12_EXPORT_FLAGS,
-    D3D12_HIT_GROUP_TYPE, D3D12_HIT_GROUP_DESC,
-    D3D12_RAYTRACING_SHADER_CONFIG, D3D12_RAYTRACING_PIPELINE_CONFIG,
-    D3D12_STATE_OBJECT_TYPE, D3D12_STATE_OBJECT_DESC, D3D12_STATE_SUBOBJECT, D3D12_STATE_SUBOBJECT_TYPE,
-    D3D12_DXIL_LIBRARY_DESC,
-    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE,
-    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS,
-    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT,
-    D3D12_RAYTRACING_INSTANCE_FLAGS,
-    D3D12_ELEMENTS_LAYOUT,
-    D3D12_GPU_VIRTUAL_ADDRESS, D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE,
-    D3D12_GPU_VIRTUAL_ADDRESS_RANGE, D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE,
-    D3D12_DISPATCH_RAYS_DESC,
-    D3D12_RESOURCE_BARRIER_TYPE, D3D12_RESOURCE_BARRIER_FLAGS,
-    D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_Anonymous,
-    D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_RESOURCE_UAV_BARRIER, D3D12_RESOURCE_ALIASING_BARRIER,
-    D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES,
-    D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT,
-    ID3D12GraphicsCommandList7,
-};
-use windows::Win32::Graphics::Dxgi::{DXGI_FORMAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+use crate::stubs::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D::*;
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, WAIT_OBJECT_0, INFINITE};
 use windows_core::Interface;
 use std::sync::{Arc, atomic::{AtomicU64, AtomicUsize, Ordering}};
 use std::collections::HashMap;
@@ -186,10 +145,10 @@ pub struct VramStats {
 
 impl VramManager {
     pub fn new(device: Arc<Device>, budget_mb: usize, preset: crate::SeriesPreset) -> Result<Self> {
-        let (target, max) = VRAM_BUDGETS.iter()
+        let (_, target, max) = VRAM_BUDGETS.iter()
             .find(|(p, _, _)| *p == preset)
             .copied()
-            .unwrap_or((6000, 8192));
+            .unwrap_or((preset, 6000, 8192));
         
         let budget = budget_mb.clamp(target, max);
         
@@ -324,7 +283,12 @@ impl VramManager {
         
         // Try existing placed heaps
         for (idx, heap) in heaps.iter().enumerate() {
-            if let Some(offset) = heap.try_place(size, alignment, id, name, class) {
+            if let Some(offset) = heap.try_place(size, alignment) {
+                // Reserve the range first, then create the real placed
+                // resource that backs it. A handle must never expose a fake
+                // resource: callers bind it directly to the GPU.
+                let resource = self.create_placed_resource(&heap.heap, offset, size, heap_type)?;
+                heap.record_shape(id, resource.clone(), offset, size);
                 return Ok(Some(AllocationHandle {
                     id,
                     slab_type: SlabType::PlacedHeap(idx),
@@ -335,7 +299,7 @@ impl VramManager {
                     class,
                     frame_allocated: self.current_frame.load(Ordering::Relaxed),
                     heap: heap.heap.clone(),
-                    resource: ID3D12Resource::default(),
+                    resource,
                 }));
             }
         }
@@ -343,8 +307,10 @@ impl VramManager {
         // Create new placed heap (64MB chunks for placed resources)
         let heap_size = 64 * 1024 * 1024;
         let new_heap = self.create_placed_heap(heap_size, heap_type)?;
-        let offset = new_heap.try_place(size, alignment, id, name, class)
+        let offset = new_heap.try_place(size, alignment)
             .ok_or_else(|| anyhow::anyhow!("Failed to place in new heap"))?;
+        let resource = self.create_placed_resource(&new_heap.heap, offset, size, heap_type)?;
+        new_heap.record_shape(id, resource.clone(), offset, size);
         let new_heap_handle = new_heap.heap.clone();
         
         let idx = heaps.len();
@@ -360,7 +326,7 @@ impl VramManager {
             class,
             frame_allocated: self.current_frame.load(Ordering::Relaxed),
             heap: new_heap_handle,
-            resource: ID3D12Resource::default(),
+            resource,
         }))
     }
 
@@ -413,7 +379,7 @@ impl VramManager {
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: size as u64,
             Properties: props,
-            Alignment: D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
+            Alignment: D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64,
             Flags: flags,
         };
         
@@ -467,7 +433,7 @@ impl VramManager {
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: size as u64,
             Properties: props,
-            Alignment: D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
+            Alignment: D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64,
             Flags: flags,
         };
         
@@ -490,7 +456,7 @@ impl VramManager {
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: size as u64,
             Properties: props,
-            Alignment: D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
+            Alignment: D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64,
             Flags: flags,
         };
         
@@ -573,7 +539,8 @@ impl VramManager {
 
     fn heap_flags(&self, heap_type: HeapType) -> D3D12_HEAP_FLAGS {
         match heap_type {
-            HeapType::RayTracing => D3D12_HEAP_FLAG_ALLOW_ONLY_RTAS | D3D12_HEAP_FLAG_ALLOW_DISPLAY,
+            // RTAS are stored in buffers; D3D12 has no ALLOW_ONLY_RTAS flag.
+            HeapType::RayTracing => D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
             HeapType::Sampler => D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES,
             _ => D3D12_HEAP_FLAG_ALLOW_ALL_BUFFERS_AND_TEXTURES,
         }
@@ -621,7 +588,7 @@ impl VramManager {
     }
 
     pub fn stats(&self) -> VramStats {
-        let mut stats = self.stats.lock().unwrap().clone();
+        let mut stats = self.stats.lock().clone();
         stats.stream_budget_mb = self.stream_budget_mb.load(Ordering::Acquire);
         stats.stream_used_mb = self.stream_used_mb.load(Ordering::Acquire);
         
@@ -743,28 +710,28 @@ impl LiveSlab {
 }
 
 impl PlacedHeap {
-    fn try_place(&self, size: usize, alignment: usize, id: u64, name: &str, class: AllocationClass) -> Option<usize> {
-        let mut shapes = self.shapes.lock();
+    /// Reserve `size` bytes at `alignment` inside the heap.
+    /// The caller must create the placed resource and call `record_shape`.
+    fn try_place(&self, size: usize, alignment: usize) -> Option<usize> {
         let used = self.used.load(Ordering::Relaxed);
         
         // Simple bump allocator for placed resources
         let aligned_offset = (used + alignment - 1) & !(alignment - 1);
         if aligned_offset + size <= self.size {
             self.used.store(aligned_offset + size, Ordering::Relaxed);
-            
-            // Create placed resource
-            // This would be done by the caller with the returned offset
-            shapes.insert(id, PlacedShape {
-                resource: ID3D12Resource::default(), // Placeholder
-                offset: aligned_offset,
-                size,
-                frame_last_used: 0,
-            });
-            
             return Some(aligned_offset);
         }
         
         None
+    }
+
+    fn record_shape(&self, id: u64, resource: ID3D12Resource, offset: usize, size: usize) {
+        self.shapes.lock().insert(id, PlacedShape {
+            resource,
+            offset,
+            size,
+            frame_last_used: 0,
+        });
     }
 
     fn free(&self, offset: usize, size: usize) {

@@ -89,7 +89,7 @@ impl PostFxManager {
         }
     }
 
-    pub fn apply_all(&self, cmd_list: &dyn d3d12::CommandList) -> Result<()> {
+    pub fn apply_all(&self, cmd_list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7) -> Result<()> {
         let config = self.config.read();
         
         if !config.motion_blur { self.motion_blur.apply(cmd_list)?; }

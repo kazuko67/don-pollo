@@ -16,3 +16,4 @@ tracing = { workspace = true }
 thiserror = { workspace = true }
 parking_lot = "0.12"
 ini = { workspace = true }
+dirs = "5.0"

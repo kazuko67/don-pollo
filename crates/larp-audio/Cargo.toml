@@ -8,7 +8,7 @@ repository = { workspace = true }
 
 [dependencies]
 larp-core = { path = "../larp-core" }
-windows = { workspace = true, features = ["Win32_Media_Audio", "Win32_System_Threading", "Win32_Foundation"] }
+windows = { workspace = true, features = ["Win32_Media_Audio", "Win32_System_Threading", "Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Memory"] }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 anyhow = { workspace = true }

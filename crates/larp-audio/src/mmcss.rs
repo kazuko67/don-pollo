@@ -1,6 +1,7 @@
 //! MMCSS (Multimedia Class Scheduler Service) - Pro Audio Priority
 
 use anyhow::Result;
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
 use std::ffi::OsStr;
@@ -23,17 +24,15 @@ impl MmcssManager {
         
         // Register with MMCSS as "Pro Audio" task
         let task_name: Vec<u16> = OsStr::new("Pro Audio").encode_wide().chain(Some(0)).collect();
+        let mut task_index: u32 = 0;
         let task_handle = unsafe {
-            AvSetMmThreadCharacteristicsW(task_name.as_ptr(), std::ptr::null_mut())
+            AvSetMmThreadCharacteristicsW(PCWSTR(task_name.as_ptr()), &mut task_index)
+                .map_err(|e| anyhow::anyhow!("AvSetMmThreadCharacteristicsW failed: {e}"))?
         };
-        
-        if task_handle.is_invalid() {
-            return Err(anyhow::anyhow!("AvSetMmThreadCharacteristicsW failed"));
-        }
         
         // Set thread priority to TIME_CRITICAL
         let thread = unsafe { GetCurrentThread() };
-        unsafe { SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL) };
+        let _ = unsafe { SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL) };
         
         Ok(Self {
             task_handle,
@@ -44,13 +43,13 @@ impl MmcssManager {
     pub fn set_thread_priority(&self) {
         if self.enabled {
             let thread = unsafe { GetCurrentThread() };
-            unsafe { SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL) };
+            let _ = unsafe { SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL) };
         }
     }
 
     pub fn unregister(&self) {
         if self.enabled && !self.task_handle.is_invalid() {
-            unsafe { AvRevertMmThreadCharacteristics(self.task_handle) };
+            let _ = unsafe { AvRevertMmThreadCharacteristics(self.task_handle) };
         }
     }
 }

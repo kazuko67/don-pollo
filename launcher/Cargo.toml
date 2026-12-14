@@ -24,6 +24,16 @@ zip = "0.6"
 chrono = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }
+reqwest = { workspace = true }
+sha2 = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_XboxController",
+] }
 
 [build-dependencies]
 tauri-build = { version = "2.0", features = [] }

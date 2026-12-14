@@ -22,3 +22,4 @@ flate2 = { workspace = true }
 sysinfo = { workspace = true }
 chrono = { workspace = true }
 parking_lot = "0.12"
+dirs = "5.0"

@@ -7,7 +7,7 @@ use anyhow::Result;
 use std::sync::Arc;
 use std::ffi::c_void;
 use libloading::{Library, Symbol};
-use d3d12::Resource;
+use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 pub struct DlssUpscaler {
     lib: Option<Library>,
@@ -17,6 +17,12 @@ pub struct DlssUpscaler {
     feature: *mut c_void,
     params: *mut c_void,
 }
+
+// The NGX feature/param blocks are only dereferenced through `&mut self`,
+// which the manager guards with a write lock. Marking the wrapper movable
+// between threads is therefore sound; the raw pointers are opaque NGX state.
+unsafe impl Send for DlssUpscaler {}
+unsafe impl Sync for DlssUpscaler {}
 
 impl DlssUpscaler {
     pub fn new() -> Self {
@@ -41,6 +47,13 @@ impl DlssUpscaler {
             self.lib = Some(Library::new(&lib_path)?);
         }
         Ok(())
+    }
+
+    pub async fn check_availability(_device: &Device) -> bool {
+        // NGX ships with the NVIDIA driver; the redistributable DLL can also
+        // be dropped next to the launcher.
+        std::path::Path::new("nvngx_dlss.dll").exists()
+            || std::path::Path::new("bin/nvngx/nvngx_dlss.dll").exists()
     }
 }
 
@@ -71,9 +84,9 @@ impl Upscaler for DlssUpscaler {
         Ok(())
     }
     
-    async fn upscale(&mut self, _cmd_list: &d3d12::CommandList, params: UpscalerFrameParams) -> Result<UpscalerResult> {
+    async fn upscale(&mut self, _cmd_list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7, params: UpscalerFrameParams) -> Result<UpscalerResult> {
         if !self.initialized {
-            return Ok(UpscalerResult { output: params.color, render_size: params.output_size, sharpeness: 0.0 });
+            return Ok(UpscalerResult { output: params.color, render_size: self.output_size, sharpeness: 0.0 });
         }
         
         // Evaluate DLSS

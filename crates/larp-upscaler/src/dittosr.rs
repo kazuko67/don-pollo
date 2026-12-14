@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use larp_core::device::Device;
 use anyhow::Result;
 use std::sync::Arc;
-use d3d12::Resource;
+use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 pub struct DittoSrUpscaler {
     initialized: bool,
@@ -53,9 +53,9 @@ impl Upscaler for DittoSrUpscaler {
         Ok(())
     }
     
-    async fn upscale(&mut self, _cmd_list: &dyn d3d12::CommandList, params: UpscalerFrameParams) -> Result<UpscalerResult> {
+    async fn upscale(&mut self, _cmd_list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7, params: UpscalerFrameParams) -> Result<UpscalerResult> {
         if !self.initialized {
-            return Ok(UpscalerResult { output: params.color, render_size: params.output_size, sharpeness: 0.0 });
+            return Ok(UpscalerResult { output: params.color, render_size: self.output_size, sharpeness: 0.0 });
         }
         
         // Dispatch DittoSR compute shader

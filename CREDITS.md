@@ -37,6 +37,8 @@ Don Pollo is an experimental community project. It does not start from zero: it 
 ## Other components and dependencies
 
 - **MFG-Unlocker:** https://github.com/dashdogy/MFG-Unlocker — MIT
+- **MinHook:** https://github.com/TsudaKageyu/minhook — BSD-2-Clause (function hooking in `don-pollo.dll`)
+- **D3D12MemoryAllocator:** https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator — MIT (VRAM allocator used by the hook DLL)
 - **Tauri:** https://tauri.app/
 - **Rust:** https://www.rust-lang.org/
 - **WebView2:** https://developer.microsoft.com/microsoft-edge/webview2/

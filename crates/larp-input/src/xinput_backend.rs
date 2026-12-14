@@ -1,7 +1,7 @@
 //! XInput Backend for Xbox-compatible controllers
 
 use anyhow::Result;
-use windows::Win32::Gaming::XInput::*;
+use windows::Win32::UI::Input::XboxController::*;
 use std::sync::Mutex;
 use crate::{InputState, KeyCode, GamepadState};
 
@@ -23,11 +23,11 @@ impl XInputManager {
         let mut connected = self.connected.lock().unwrap();
         let mut last_state = self.last_state.lock().unwrap();
         
-        for i in 0..4 {
+        for i in 0..4usize {
             let mut state: XINPUT_STATE = XINPUT_STATE::default();
-            let result = unsafe { XInputGetState(i, &mut state) };
+            let result = unsafe { XInputGetState(i as u32, &mut state) };
             
-            if result.0 == 0 { // ERROR_SUCCESS
+            if result == 0 { // ERROR_SUCCESS
                 connected[i] = true;
                 
                 // Check for state changes
@@ -46,8 +46,8 @@ impl XInputManager {
                 gamepad.connected = true;
                 
                 // Buttons
-                let buttons = state.Gamepad.wButtons;
-                self.update_buttons(&mut gamepad.buttons, buttons, prev.Gamepad.wButtons);
+                let buttons = state.Gamepad.wButtons.0;
+                self.update_buttons(&mut gamepad.buttons, buttons, prev.Gamepad.wButtons.0);
                 
                 // Triggers
                 gamepad.left_trigger = state.Gamepad.bLeftTrigger as f32 / 255.0;
@@ -103,8 +103,8 @@ impl XInputManager {
         ];
         
         for (mask, key) in button_map {
-            let pressed = buttons & mask != 0;
-            let was_pressed = prev_buttons & mask != 0;
+            let pressed = buttons & mask.0 != 0;
+            let was_pressed = prev_buttons & mask.0 != 0;
             
             if pressed {
                 current.insert(key);
@@ -123,8 +123,8 @@ impl XInputManager {
             wRightMotorSpeed: right_motor,
         };
         let result = unsafe { XInputSetState(user_index, &vibration) };
-        if result.0 != 0 {
-            Err(anyhow::anyhow!("XInputSetState failed: {}", result.0))
+        if result != 0 {
+            Err(anyhow::anyhow!("XInputSetState failed: {}", result))
         } else {
             Ok(())
         }
@@ -133,8 +133,8 @@ impl XInputManager {
     pub fn get_capabilities(&self, user_index: u32) -> Result<XINPUT_CAPABILITIES> {
         let mut caps: XINPUT_CAPABILITIES = XINPUT_CAPABILITIES::default();
         let result = unsafe { XInputGetCapabilities(user_index, XINPUT_FLAG_GAMEPAD, &mut caps) };
-        if result.0 != 0 {
-            Err(anyhow::anyhow!("XInputGetCapabilities failed: {}", result.0))
+        if result != 0 {
+            Err(anyhow::anyhow!("XInputGetCapabilities failed: {}", result))
         } else {
             Ok(caps)
         }
@@ -143,8 +143,8 @@ impl XInputManager {
     pub fn get_battery_info(&self, user_index: u32) -> Result<XINPUT_BATTERY_INFORMATION> {
         let mut info: XINPUT_BATTERY_INFORMATION = XINPUT_BATTERY_INFORMATION::default();
         let result = unsafe { XInputGetBatteryInformation(user_index, BATTERY_DEVTYPE_GAMEPAD, &mut info) };
-        if result.0 != 0 {
-            Err(anyhow::anyhow!("XInputGetBatteryInformation failed: {}", result.0))
+        if result != 0 {
+            Err(anyhow::anyhow!("XInputGetBatteryInformation failed: {}", result))
         } else {
             Ok(info)
         }

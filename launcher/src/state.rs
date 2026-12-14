@@ -17,7 +17,6 @@ pub struct RuntimeConfig {
     pub vsync: bool,
     pub fps_limit: Option<u32>,
     pub upscaler: String,
-    pub upscaler_mode: String,
     pub frame_gen: bool,
     pub frame_gen_mode: String,
     pub reflex: bool,
@@ -37,7 +36,6 @@ impl Default for RuntimeConfig {
             vsync: false,
             fps_limit: None,
             upscaler: "auto".into(),
-            upscaler_mode: "quality".into(),
             frame_gen: true,
             frame_gen_mode: "2x".into(),
             reflex: true,
@@ -52,69 +50,15 @@ impl Default for RuntimeConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InputConfig {
-    pub mode: String,
-    pub prompts: String,
-    pub mouse_sensitivity: f32,
     pub mouse_invert_y: bool,
     pub controller_deadzone: f32,
-    pub dualsense_enabled: bool,
-    pub dualsense_lightbar: bool,
-    pub dualsense_triggers: bool,
-    pub key_bindings: serde_json::Value,
 }
 
 impl Default for InputConfig {
     fn default() -> Self {
         Self {
-            mode: "auto".into(),
-            prompts: "auto".into(),
-            mouse_sensitivity: 1.0,
             mouse_invert_y: false,
             controller_deadzone: 0.15,
-            dualsense_enabled: true,
-            dualsense_lightbar: true,
-            dualsense_triggers: true,
-            key_bindings: serde_json::json!({
-                "move_forward": ["W"],
-                "move_back": ["S"],
-                "move_left": ["A"],
-                "move_right": ["D"],
-                "jump": ["Space"],
-                "sprint": ["ShiftLeft"],
-                "crouch": ["ControlLeft"],
-                "interact": ["E"],
-                "reload": ["R"],
-                "melee": ["V"],
-                "grenade": ["G"],
-                "flashlight": ["F"],
-                "map": ["M"],
-                "pause": ["Escape"],
-                "editor": ["F10"],
-            }),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PostFxConfig {
-    pub motion_blur: bool,
-    pub depth_of_field: bool,
-    pub vignette: bool,
-    pub aim_vignette: bool,
-    pub dark_edges: bool,
-    pub heat_haze: bool,
-}
-
-impl Default for PostFxConfig {
-    fn default() -> Self {
-        Self {
-            motion_blur: true,
-            depth_of_field: true,
-            vignette: true,
-            aim_vignette: true,
-            dark_edges: true,
-            heat_haze: true,
         }
     }
 }
@@ -124,7 +68,6 @@ impl Default for PostFxConfig {
 pub struct AppSettings {
     pub runtime: RuntimeConfig,
     pub input: InputConfig,
-    pub postfx: PostFxConfig,
 }
 
 // ─── System info ───
@@ -141,6 +84,8 @@ pub enum GpuVendor {
 pub struct SystemInfo {
     pub gpu_name: String,
     pub gpu_vram_mb: u64,
+    pub gpu_vram_dedicated_mb: u64,
+    pub gpu_vram_shared_mb: u64,
     pub gpu_vendor: GpuVendor,
     pub cpu_name: String,
     pub cpu_cores: usize,
@@ -200,11 +145,7 @@ impl LauncherState {
             GpuVendor::Unknown => "auto",
         }
         .into();
-        rt.upscaler_mode = "quality".into();
-        rt.frame_gen = true;
-        rt.frame_gen_mode = "2x".into();
         rt.reflex = true;
-        rt.resolution = (1920, 1080);
         drop(guard);
         self.save();
     }
@@ -221,10 +162,52 @@ impl LauncherState {
 }
 
 pub fn config_path() -> PathBuf {
+    app_data_dir().join("config.json")
+}
+
+// ─── App directories ───
+
+/// `%APPDATA%\DonPollo`: configuration, logs, saves, backups and runtimes.
+pub fn app_data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("DonPollo").join("config.json")
+    base.join("DonPollo")
+}
+
+pub fn logs_dir() -> PathBuf {
+    app_data_dir().join("logs")
+}
+
+pub fn backups_dir() -> PathBuf {
+    app_data_dir().join("backups")
+}
+
+pub fn saves_dir() -> PathBuf {
+    app_data_dir().join("saves")
+}
+
+pub fn runtimes_dir() -> PathBuf {
+    app_data_dir().join("runtimes")
+}
+
+/// Append a line to `%APPDATA%\DonPollo\logs\launcher.log`.
+pub fn log_line(message: &str) {
+    use std::io::Write;
+    let dir = logs_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("launcher.log"))
+    {
+        let _ = writeln!(
+            file,
+            "[{}] {}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            message
+        );
+    }
 }
 
 // ─── Hardware detection ───
@@ -252,6 +235,8 @@ fn detect_system() -> SystemInfo {
     SystemInfo {
         gpu_name: gpu.name,
         gpu_vram_mb: gpu.vram_mb,
+        gpu_vram_dedicated_mb: gpu.vram_dedicated_mb,
+        gpu_vram_shared_mb: gpu.vram_shared_mb,
         gpu_vendor: gpu.vendor,
         cpu_name,
         cpu_cores: sys.cpus().len(),
@@ -264,15 +249,88 @@ fn detect_system() -> SystemInfo {
 struct GpuInfo {
     name: String,
     vram_mb: u64,
+    vram_dedicated_mb: u64,
+    vram_shared_mb: u64,
     vendor: GpuVendor,
     driver_version: String,
 }
 
+/// Real adapter memory through DXGI. `AdapterRAM` from WMI is a 32-bit field
+/// that overflows on cards with more than 4 GB and is meaningless for
+/// integrated GPUs, so DXGI is the source of truth here.
+#[cfg(windows)]
+fn dxgi_gpu() -> Option<GpuInfo> {
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
+    };
+
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut best: Option<GpuInfo> = None;
+        let mut best_score = 0u64;
+        let mut index = 0u32;
+        loop {
+            let adapter = match factory.EnumAdapters1(index) {
+                Ok(adapter) => adapter,
+                Err(_) => break,
+            };
+            index += 1;
+            let desc = match adapter.GetDesc1() {
+                Ok(desc) => desc,
+                Err(_) => continue,
+            };
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                continue;
+            }
+            let name = String::from_utf16_lossy(&desc.Description)
+                .trim_end_matches('\0')
+                .trim()
+                .to_string();
+            if name.is_empty() || name.contains("Basic Render") {
+                continue;
+            }
+            let dedicated = desc.DedicatedVideoMemory as u64 / 1024 / 1024;
+            let shared = desc.SharedSystemMemory as u64 / 1024 / 1024;
+            // For integrated GPUs the dedicated pool is tiny and the shared
+            // one is the real budget; for discrete cards dedicated wins.
+            let effective = if dedicated >= 1024 {
+                dedicated
+            } else {
+                dedicated + shared
+            };
+            if effective > best_score {
+                best_score = effective;
+                best = Some(GpuInfo {
+                    name,
+                    vram_mb: effective,
+                    vram_dedicated_mb: dedicated,
+                    vram_shared_mb: shared,
+                    vendor: match desc.VendorId {
+                        0x10DE => GpuVendor::Nvidia,
+                        0x1002 => GpuVendor::Amd,
+                        0x8086 => GpuVendor::Intel,
+                        _ => GpuVendor::Unknown,
+                    },
+                    driver_version: String::new(),
+                });
+            }
+        }
+        best
+    }
+}
+
+#[cfg(not(windows))]
+fn dxgi_gpu() -> Option<GpuInfo> {
+    None
+}
+
 fn query_gpu() -> GpuInfo {
+    // Driver version (and a name fallback) still come from WMI; memory comes
+    // from DXGI when available.
     let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
         Get-CimInstance Win32_VideoController | \
         Where-Object { $_.Name -and $_.Name -notmatch 'Basic Display|Basic Render' } | \
-        Select-Object -First 1 Name,AdapterRAM,DriverVersion | ConvertTo-Json -Compress";
+        Select-Object -First 1 Name,DriverVersion | ConvertTo-Json -Compress";
 
     let mut cmd = Command::new("powershell");
     cmd.args([
@@ -286,58 +344,81 @@ fn query_gpu() -> GpuInfo {
     #[cfg(windows)]
     hide_console(&mut cmd);
 
+    let mut wmi_name = None;
+    let mut driver_version = "Desconocido".to_string();
     if let Ok(out) = cmd.output() {
         if out.status.success() {
             let raw = String::from_utf8_lossy(&out.stdout);
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
-                let name = value
+                wmi_name = value
                     .get("Name")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("GPU desconocida")
-                    .to_string();
-
-                let bytes = value
-                    .get("AdapterRAM")
-                    .and_then(|v| {
-                        v.as_u64()
-                            .or_else(|| v.as_i64().map(|n| n.max(0) as u64))
-                            .or_else(|| v.as_f64().map(|n| n.max(0.0) as u64))
-                    })
-                    .unwrap_or(0);
-
-                let driver_version = value
-                    .get("DriverVersion")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Desconocido")
-                    .to_string();
-
-                let lower = name.to_lowercase();
-                let vendor = if lower.contains("nvidia") || lower.contains("geforce") {
-                    GpuVendor::Nvidia
-                } else if lower.contains("amd") || lower.contains("radeon") || lower.contains("ati ") {
-                    GpuVendor::Amd
-                } else if lower.contains("intel") || lower.contains("arc") || lower.contains("iris") || lower.contains("uhd") {
-                    GpuVendor::Intel
-                } else {
-                    GpuVendor::Unknown
-                };
-
-                return GpuInfo {
-                    name,
-                    vram_mb: bytes / 1024 / 1024,
-                    vendor,
-                    driver_version,
-                };
+                    .map(|s| s.to_string());
+                if let Some(v) = value.get("DriverVersion").and_then(|v| v.as_str()) {
+                    driver_version = v.to_string();
+                }
             }
         }
     }
 
-    GpuInfo {
-        name: "GPU desconocida".into(),
-        vram_mb: 0,
-        vendor: GpuVendor::Unknown,
-        driver_version: "Desconocido".into(),
+    if let Some(mut gpu) = dxgi_gpu() {
+        gpu.driver_version = driver_version;
+        return gpu;
     }
+
+    let name = wmi_name.unwrap_or_else(|| "GPU desconocida".into());
+    let lower = name.to_lowercase();
+    let vendor = if lower.contains("nvidia") || lower.contains("geforce") {
+        GpuVendor::Nvidia
+    } else if lower.contains("amd") || lower.contains("radeon") || lower.contains("ati ") {
+        GpuVendor::Amd
+    } else if lower.contains("intel") || lower.contains("arc") || lower.contains("iris") || lower.contains("uhd") {
+        GpuVendor::Intel
+    } else {
+        GpuVendor::Unknown
+    };
+
+    GpuInfo {
+        name,
+        vram_mb: 0,
+        vram_dedicated_mb: 0,
+        vram_shared_mb: 0,
+        vendor,
+        driver_version,
+    }
+}
+
+/// Supported display modes of the primary monitor, highest first.
+#[cfg(windows)]
+pub fn display_modes() -> Vec<(u32, u32)> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_DISPLAY_SETTINGS_MODE};
+
+    let mut modes = Vec::new();
+    let mut index = 0u32;
+    loop {
+        let mut devmode = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        let ok = unsafe { EnumDisplaySettingsW(None, ENUM_DISPLAY_SETTINGS_MODE(index), &mut devmode) };
+        if !ok.as_bool() {
+            break;
+        }
+        index += 1;
+        if devmode.dmBitsPerPel >= 32 && devmode.dmPelsWidth > 0 && devmode.dmPelsHeight > 0 {
+            let mode = (devmode.dmPelsWidth, devmode.dmPelsHeight);
+            if !modes.contains(&mode) {
+                modes.push(mode);
+            }
+        }
+    }
+    modes.sort_by(|a, b| (b.0 * b.1).cmp(&(a.0 * a.1)));
+    modes
+}
+
+#[cfg(not(windows))]
+pub fn display_modes() -> Vec<(u32, u32)> {
+    Vec::new()
 }
 
 // ─── Game / engine discovery ───

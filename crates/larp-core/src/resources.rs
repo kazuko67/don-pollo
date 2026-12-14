@@ -4,17 +4,6 @@ use crate::device::Device;
 use crate::vram::VramManager;
 use crate::stubs::*;
 use anyhow::Result;
-use d3d12::*;
-use windows::Win32::Graphics::Direct3D12::{
-    ID3D12Resource, ID3D12Device10,
-    D3D12_RESOURCE_STATES, D3D12_RESOURCE_FLAGS,
-    D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
-    D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-    D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_GENERIC_READ,
-    ID3D12GraphicsCommandList7,
-};
-use windows::Win32::Graphics::Dxgi::{DXGI_FORMAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D::*;
 use windows_core::Interface;
@@ -85,7 +74,7 @@ impl ResourceManager {
                 allocation.offset as u64,
                 &desc,
                 initial_state,
-                clear_value.as_ref(),
+                clear_value.as_ref().map(|v| v as *const _),
                 &mut resource,
             )?
         };

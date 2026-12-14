@@ -9,7 +9,6 @@ repository = { workspace = true }
 [dependencies]
 larp-core = { path = "../larp-core" }
 windows = { workspace = true }
-d3d12 = { workspace = true }
 serde = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }

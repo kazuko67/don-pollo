@@ -3,7 +3,7 @@
 use anyhow::Result;
 use larp_core::device::Device;
 use std::sync::Arc;
-use d3d12::CommandList;
+use windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7;
 
 pub struct AimVignetteStrip {
     device: Arc<Device>,
@@ -18,7 +18,7 @@ impl AimVignetteStrip {
         })
     }
 
-    pub fn apply(&self, _cmd_list: &dyn CommandList) -> Result<()> {
+    pub fn apply(&self, _cmd_list: &ID3D12GraphicsCommandList7) -> Result<()> {
         // Replaces aim/speed vignette composite passes
         Ok(())
     }

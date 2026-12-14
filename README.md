@@ -1,12 +1,12 @@
-<p align="center">
+﻿<p align="center">
   <img src="launcher/dist/assets/dp-logo.png" alt="Don Pollo logo" width="150">
 </p>
 
 <h1 align="center">Don Pollo</h1>
 
 <p align="center">
-  <strong>Experimental Xbox Series compatibility launcher for Windows</strong><br>
-  Red &amp; gold interface · 8 tabs · CLI · Diagnostics · Rust + Tauri
+  <strong>Xbox Series compatibility launcher and hook layer for Windows</strong><br>
+  Red &amp; gold interface · 8 tabs · CLI · Diagnostics · C++ hooks + Rust + Tauri
 </p>
 
 <p align="center">
@@ -18,111 +18,81 @@
 </p>
 
 > [!IMPORTANT]
-> **Don Pollo is an experimental, educational project.** The launcher, the CLI and the diagnostics work, but real *frame generation*, *upscaling* and in-game graphics hooks are **not implemented yet**. This repository contains no game files, is not a port of any game, and does not guarantee that any specific title will boot or be playable.
+> **Don Pollo is an experimental, educational project.** It contains no game files, is not a port of any game, and does not guarantee that any specific title will boot or be playable. Use it only with games you own.
 
 ## What is Don Pollo?
 
-Don Pollo is a launcher and a work-in-progress compatibility layer for Xbox Series titles on Windows. It brings together the settings, runtimes and diagnostic tools that are usually scattered across several community projects, behind a single red & gold interface.
+Don Pollo combines three pieces that usually live in separate community projects:
 
-The project has two working pieces and two unfinished ones:
-
-| Component | Status | What it does |
-|-----------|--------|--------------|
-| **Tauri launcher** (`don-pollo-launcher.exe`) | ✅ Working | Detects the GPU, stores settings, renders the 8 tabs and launches the CLI. |
-| **CLI & diagnostics** (`don-pollo.exe`, `don-pollo-diag.exe`) | ✅ Working | `doctor`, `config`, `run`, `zip-logs`, runtime checks. |
-| **D3D12 engine** (`larp-core`) | ⚠️ In development | Does not compile yet; not included in the portable package. |
-| **Frame Gen / real upscaling** | ❌ Not implemented | The UI exposes the settings, but no graphics hook applies them yet. |
+| Component | Status | What it really does |
+|-----------|--------|---------------------|
+| **Launcher** (`don-pollo-launcher.exe`) | Working | Detects the GPU through DXGI, stores settings, checks the PC, downloads upscaling/Frame Gen backends, manages saves and updates itself from GitHub releases. |
+| **CLI + runtime** (`don-pollo.exe`) | Working | Parses the configuration, creates the game process suspended and injects `don-pollo.dll` into it (remote `LoadLibraryW`), then resumes it. |
+| **Hook DLL** (`don-pollo.dll`) | Working | Hooks DXGI/D3D12 (swapchain, device, queue, command list, draw/dispatch counters), queries the real VRAM budget, caches pipeline libraries, applies low-latency mode and XInput deadzone/Y-inversion, and loads real third-party Frame Gen/upscaling backends when they are installed. |
+| **Rust D3D12 crates** (`crates/`) | Experimental | Engine, upscaler, post-FX, input, audio and diagnostics building blocks used by the CLI and kept as a reference. They are not the injection path. |
 
 ## Current status (no hype)
 
-**What you can do today:**
+**What works today:**
 
-- Open the launcher and use the red & gold interface with the DP logo.
-- Detect your GPU and save the configuration to `%APPDATA%\DonPollo\config.json`.
-- Change resolution, upscaler, frame generation, Reflex, HDR and ultrawide settings.
-- Inspect the runtime table (D3D12 Agility, DLSS, FSR, XeSS, Streamline, MFG-Unlocker, SDL3).
-- Browse the Controls, Problems, Language, Saves and Diagnostics tabs.
-- Run `don-pollo.exe doctor` and `don-pollo.exe config` from a terminal.
-- Create a log bundle with `don-pollo-diag.exe zip-logs`.
+- The launcher opens, detects the GPU (real adapter memory via DXGI), and persists every setting to `%APPDATA%\DonPollo\config.json`.
+- The Play button launches the game through `don-pollo.exe run`, which injects the hook DLL into the game process.
+- The hook DLL installs its DXGI/D3D12 hooks and reports live FPS, presents, draws, dispatches, copies, barriers and the real VRAM budget.
+- Frame Gen and upscaling work through the backend DLLs the launcher can download (DLSS, FSR, XeSS, MFG Unlocker) or that you already have next to the game. Don Pollo does not redistribute those SDKs.
+- The Problems tab performs real Windows checks (pagefile, hardware GPU scheduling, engine files, game path, OneDrive, driver) and applies registry fixes through UAC.
+- Saves can be discovered, imported and backed up; logs can be zipped; the launcher updates itself from GitHub releases.
 
-**What you still cannot do:**
+**What still does not work:**
 
-- Enable frame generation or upscaling inside a real game.
-- Run GTA VI or any other Xbox Series title playably.
-- Use the D3D12 engine (`larp-core`), which is still under construction.
-- Install runtimes automatically without downloading them yourself.
-
-If you are looking for a playable port, this is not it. If you want a launcher, configuration and diagnostics base to keep experimenting with, it is.
-
-> [!NOTE]
-> The interface currently ships in Spanish. The Language tab lists 11 languages and stores the preference, but the UI translation layer is not wired up yet, so the visible strings remain Spanish. This is documented here on purpose rather than hidden.
+- Running any Xbox Series title playably. The compatibility layer is experimental and no specific game is supported or tested.
+- Frame Gen/upscaling without a backend DLL installed.
+- The Rust D3D12 engine is not a finished renderer.
 
 ## The 8 tabs
 
-| Tab | Purpose |
-|-----|---------|
-| **Home** | GPU detection, game folder, recommended settings and the Play button. |
-| **Graphics** | Resolution, upscaler, frame generation, Reflex, HDR, ultrawide and post-FX. |
-| **Controls** | Mouse & keyboard, DualSense, prompts and the binding editor. |
-| **Problems** | One-click fixes: wave32, GPU crash learning, pipeline wait, pagefile, FSR pacing. |
-| **Runtimes** | Status of D3D12, DLSS, FSR, XeSS, Streamline, MFG-Unlocker and SDL3. |
-| **Language** | Language preference (translation layer still incomplete). |
-| **Saves** | Save migration from Darner, Victory, Foxhound and LarpCity. |
-| **Diagnostics** | Log bundle, offline shader preparation and performance stats. |
+| Tab | What it does |
+|-----|--------------|
+| **Inicio** | GPU detection, game folder, recommended settings, Play/Stop, update check. |
+| **Gráficos** | Resolution, console preset, fullscreen, VSync, FPS limit, upscaler, Frame Gen, Reflex, HDR and ultrawide. |
+| **Controles** | Controller deadzone and Y inversion (applied by the XInput hook) plus a live controller tester. |
+| **Problemas** | Real system checks with one-click fixes (UAC for registry changes). |
+| **Runtimes** | Detects and downloads the real DLSS/FSR/XeSS/MFG-Unlocker backends and copies them next to the engine and the game. |
+| **Idioma** | Launcher language (Español / English), applied instantly. |
+| **Partidas** | Detects, imports, backs up and restores saves. |
+| **Diagnóstico** | CPU/RAM/GPU/VRAM stats, last log, log bundle, shader preparation and data folders. |
 
 ## Download & run
 
-### Option 1: portable package (recommended)
+### Option 1: portable package
 
-1. Open the **Releases** section of this repository.
-2. Download `Don-Pollo-Complete.zip`.
-3. Extract it into a normal folder; no installer is required.
-4. Run `don-pollo-launcher.exe` (or `Don Pollo Launcher.bat` on a fresh machine).
+1. Download `Don-Pollo-Complete.zip` from the Releases section.
+2. Extract it into a normal folder; no installer is required.
+3. Run `don-pollo-launcher.exe` (or `Don Pollo Launcher.bat`).
 
-The ZIP contains:
-
-```text
-Don-Pollo-Complete/
-├── Don Pollo Launcher.bat
-├── don-pollo-launcher.exe
-├── don-pollo.exe
-├── don-pollo-diag.exe
-├── Jugar.bat
-└── LEEME.txt
-```
-
-> The launcher uses WebView2, which ships with up-to-date Windows 10/11. If it is missing, the `.bat` helper downloads and installs the official Microsoft bootstrapper.
+The launcher uses WebView2, which ships with up-to-date Windows 10/11.
 
 ### Option 2: build from source
 
-Requirements:
-
-- Windows 10/11 x64.
-- Rust 1.78 or newer (via `rustup`).
-- Visual Studio 2022 Build Tools with the C++ workload.
-- WebView2 Runtime (bundled with Windows 11).
-- Node.js is **not** required: the interface is static HTML/CSS/JS.
+Requirements: Windows 10/11 x64, Rust 1.78+, Visual Studio 2022 Build Tools with the C++ workload, and WebView2. Node.js is **not** required.
 
 ```powershell
-# 1. Clone the repository (use the URL from the Code button)
-git clone <repository-url>
-cd don-pollo
-
-# 2. Build the CLI and diagnostics binaries
+# Rust CLI, diagnostics and launcher
 cargo build --release -p don-pollo --bins
+cargo build --release -p larp-launcher
 
-# 3. Build the launcher
-cd launcher
-cargo build --release
+# Native hook DLL (MSBuild)
+msbuild cpp\don-pollo.vcxproj /p:Configuration=Release /p:Platform=x64
 ```
 
-The binaries are written to `target\release\`:
+Outputs:
 
-- `don-pollo.exe`
-- `don-pollo-diag.exe`
-- `don-pollo-launcher.exe`
+- `target\release\don-pollo.exe`, `don-pollo-diag.exe`
+- `target\release\don-pollo-launcher.exe`
+- `cpp\bin\Release\don-pollo.dll`
 
-> **Do not build the whole workspace with a bare `cargo build --release`.** The `larp-core` crate does not compile yet and would break the build. Build the packages listed above.
+Keep `don-pollo.exe` and `don-pollo.dll` in the same folder: the CLI injects the DLL that sits next to it.
+
+The whole Rust workspace compiles with `cargo check --workspace`.
 
 ## Quick CLI usage
 
@@ -130,22 +100,19 @@ The binaries are written to `target\release\`:
 # Hardware and runtime diagnostics
 don-pollo.exe doctor
 
-# Show and edit the configuration
+# Show the configuration
 don-pollo.exe config
 
-# Open the launcher from the CLI
-don-pollo.exe launcher
+# Prepare shaders for a game folder
+don-pollo.exe prepare-shaders "C:\Games\MyGame" --pipelines
 
-# Try an executable (once the engine is ready)
-don-pollo.exe run "C:\Games\game.exe" --execute --console series-x
-
-# Create a ZIP with the logs
-don-pollo-diag.exe zip-logs
+# Run a game with a console preset (injects don-pollo.dll)
+don-pollo.exe run "C:\Games\MyGame\game.exe" --execute --console series-x --resolution 1920x1080 --upscaler fsr --frame-gen 2x
 ```
 
 ### Environment variables
 
-The CLI reads `LARP_*` variables:
+`LARP_*` variables are read by the runtime and the hook DLL:
 
 ```cmd
 set LARP_RESOLUTION=1920x1080
@@ -154,88 +121,82 @@ set LARP_FRAME_GENERATION=2x
 set LARP_REFLEX=1
 set LARP_HDR=1
 set LARP_ULTRAWIDE=1
+set LARP_DEADZONE=0.15
+set LARP_INVERT_Y=0
+set LARP_LANGUAGE=en
 ```
 
 ### Configuration locations
 
 - Launcher settings: `%APPDATA%\DonPollo\config.json`
 - Launcher logs and backups: `%APPDATA%\DonPollo\logs\` and `%APPDATA%\DonPollo\backups\`
-- CLI data and cache: the standard per-user AppData folders (`don-pollo`).
+- Downloaded runtimes: `%APPDATA%\DonPollo\runtimes\`
+- Saves managed by the launcher: `%APPDATA%\DonPollo\saves\`
 
 ## Project structure
 
 ```text
 don-pollo/
 ├── Cargo.toml                  # Rust workspace
-├── build-60fps.ps1             # Optimized build helper
 ├── crates/
 │   ├── don-pollo/              # Main binaries (don-pollo.exe / diag)
-│   ├── larp-core/              # D3D12 engine (in development, does not compile yet)
-│   ├── larp-runtime/           # CLI, configuration and launching
+│   ├── larp-core/              # D3D12 engine building blocks
+│   ├── larp-runtime/           # CLI, configuration, process creation + DLL injection
 │   ├── larp-input/             # Raw Input, DualSense, XInput, SDL3
-│   ├── larp-upscaler/          # DLSS, FSR, XeSS, DittoSR, MVFG
-│   ├── larp-framegen/          # Frame generation backends
+│   ├── larp-upscaler/          # DLSS, FSR, XeSS, DittoSR, MVFG integration types
 │   ├── larp-ultrawide/         # Ultrawide support
 │   ├── larp-postfx/            # Motion blur, DoF, vignette, heat haze
 │   ├── larp-audio/             # XMA/Opus audio and buffers
 │   ├── larp-mods/              # .dll/.asi loading
 │   ├── larp-diag/              # Logs, hitches and diagnostics
 │   └── larp-platform/          # Windows/Linux abstraction
+├── cpp/                        # Native hook DLL (MinHook + D3D12MemoryAllocator)
+│   ├── src/hooks/              # DXGI/D3D12/XInput hooks
+│   ├── src/vram/               # VRAM allocator shim
+│   └── tests/hook_smoke.cpp    # Real D3D12 smoke test
 ├── launcher/
 │   ├── src/                    # Tauri backend (Rust)
-│   ├── dist/                   # HTML/CSS/JS interface
-│   └── icons/                  # Application icons
+│   └── dist/                   # HTML/CSS/JS interface
 ├── scripts/
-│   ├── build-release.ps1       # Release packaging
-│   ├── check.ps1               # Check + clippy + fmt + tests
-│   └── get-runtimes.ps1        # Runtime downloader
 └── docs/
-    └── preview.png             # Early preview
 ```
 
 ## PortWatch VI
 
-Don Pollo is published on GitHub so it can take part in the **[PortWatch VI](https://portwatch-vi.xyz/)** program. If you are coming from there:
+Don Pollo is published on GitHub so it can take part in the **[PortWatch VI](https://portwatch-vi.xyz/)** program.
 
 - This repository contains **code and tools**, not game files.
 - No game download links or leaked builds are published.
-- The launcher is **not a playable port**; it is a base for configuration, diagnostics and experimentation.
-- Any PortWatch Lab nomination should describe it as an experimental launcher/tool, not as a functional build.
+- It is a launcher/hook layer, not a playable port.
 
 ## Origin & credits
 
-Don Pollo is not built from scratch. It is a reimplementation and derivative of ideas and code from community projects. The original techniques belong to their authors. Full attribution is in [CREDITS.md](CREDITS.md).
+Don Pollo is a reimplementation and derivative of ideas and code from community projects. Full attribution is in [CREDITS.md](CREDITS.md).
 
 | Project | Repository | Contribution |
 |---------|------------|--------------|
-| **LarpCity** | [larpcity/larp](https://github.com/larpcity/larp) | Compatibility base, cross-platform approach, launcher ideas and save migration. |
+| **LarpCity** | [larpcity/larp](https://github.com/larpcity/larp) | Compatibility base, launcher ideas and save migration. |
 | **VODKA** | [skuza-oss/vodka](https://github.com/skuza-oss/vodka) | Original Xbox Series compatibility layer and launcher concepts. |
-| **VODKA RDNA** | [VGLALALA/vodka-rdna](https://github.com/VGLALALA/vodka-rdna) | AMD Radeon performance work, LiveSlab VRAM, descriptors, command submission and pipeline cache. |
+| **VODKA RDNA** | [VGLALALA/vodka-rdna](https://github.com/VGLALALA/vodka-rdna) | AMD Radeon performance work, descriptors, command submission and pipeline cache. |
 | **larp-amd** | [iceboerg00/larp-amd](https://github.com/iceboerg00/larp-amd) | AMD optimizations, frame pacing and GPU crash learning. |
-| **LarpCity Neo** | [larpcity/larpcity-neo](https://github.com/larpcity/larpcity-neo) | Experimental C++ edition of LarpCity. |
-| **MFG-Unlocker** | [dashdogy/MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker) | Frame generation and multi-frame generation unlocks. |
+| **MFG-Unlocker** | [dashdogy/MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker) | Multi-frame generation unlocks. |
 | **PortWatch VI** | [portwatch-vi.xyz](https://portwatch-vi.xyz/) | Community tracking and comparison. |
 
-Also built on **Tauri**, **Rust**, **WebView2**, **NVIDIA DLSS / Streamline**, **AMD FidelityFX / FSR** and **Intel XeSS**. Each dependency keeps its own license.
-
-> If you are the author of one of these projects and a credit is missing or incorrect, open an issue and it will be fixed. Don Pollo does not claim authorship of the original techniques.
+Also built on **Tauri**, **Rust**, **WebView2**, **MinHook**, **D3D12MemoryAllocator**, **NVIDIA DLSS / Streamline**, **AMD FidelityFX / FSR** and **Intel XeSS**. Each dependency keeps its own license.
 
 ## FAQ
 
-**Is this GTA VI on PC?**  
-No. It is a launcher and an in-development compatibility layer. It does not include the game and does not make it playable.
+**Does Frame Generation actually work?**
+Only with a real backend DLL (DLSS-G, FSR FG, XeSS FG or MFG Unlocker) present next to the game or the injected DLL. The launcher can download those backends in the Runtimes tab. Without them, the option is logged as unavailable instead of pretending to work.
 
-**Why does the UI show Frame Generation if it does not work?**  
-Because the interface and the settings already exist, but the real graphics hook does not. It shows the intended state, not a promise that it works.
+**Why does Windows ask for UAC?**
+Some fixes (pagefile, hardware GPU scheduling) write to `HKLM`. UAC is requested only when you press the fix button.
 
-**Why does the whole workspace not compile?**  
-Because `larp-core` is unfinished. Build `don-pollo` and `launcher` separately, as shown above.
+**Where are the runtimes?**
+They are not bundled for licensing reasons. The Runtimes tab downloads them from the official vendor sources.
 
-**Where are the runtimes?**  
-They are not bundled for licensing reasons. You can fetch them with `scripts/get-runtimes.ps1` or place them next to the executables manually.
-
-**Can I contribute?**  
-Yes. Open an issue or a pull request. If you plan to touch the D3D12 engine, say so first: that part is a construction site.
+**Can I contribute?**
+Yes. Open an issue or a pull request.
 
 ## License
 
@@ -243,4 +204,4 @@ GPL-3.0-or-later. See [LICENSE](LICENSE).
 
 ---
 
-<p align="center">Made with 🐔 and plenty of red &amp; gold. If something breaks, the diagnostics are there for a reason.</p>
+<p align="center">Made with 🐔 and plenty of red &amp; gold.</p>

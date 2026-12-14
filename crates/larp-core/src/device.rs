@@ -75,19 +75,20 @@ impl Device {
         let mut best_score = 0;
         
         for i in 0.. {
-            let mut adapter: Option<IDXGIAdapter4> = None;
-            let hr = unsafe { 
-                factory.EnumAdapterByGpuPreference(
-                    i, 
-                    DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, 
-                    &mut adapter
-                ) 
+            // windows 0.58 returns the interface directly; an error means we
+            // ran past the last adapter.
+            let adapter = match unsafe {
+                factory.EnumAdapterByGpuPreference::<IDXGIAdapter4>(
+                    i,
+                    DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                )
+            } {
+                Ok(adapter) => adapter,
+                Err(_) => break,
             };
-            if hr.is_err() { break; }
-            let adapter = adapter.ok_or_else(|| anyhow::anyhow!("EnumAdapterByGpuPreference returned None"))?;
             
             let desc = unsafe { adapter.GetDesc3()? };
-            if desc.Flags & DXGI_ADAPTER_FLAG3_SOFTWARE.0 != 0 {
+            if (desc.Flags & DXGI_ADAPTER_FLAG3_SOFTWARE).0 != 0 {
                 continue;
             }
             
