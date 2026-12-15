@@ -719,12 +719,17 @@
   // ===== RUNTIMES =====
   function renderRuntimesTab() {
     if (!runtimes.length) return '<div class="loading">...</div>';
+    const installedCount = runtimes.filter(rt => rt.installed).length;
     return `
       <div class="tab-content runtimes-tab active">
         <div class="card">
           <h2>${escapeHtml(t('runtimes.title'))}</h2>
           <p class="setting-description">${escapeHtml(t('runtimes.sub'))}</p>
           <p class="setting-description muted">${escapeHtml(t('runtimes.recommendedNote'))}</p>
+          <div class="runtime-summary">
+            <span class="chip chip-cyan">${installedCount} / ${runtimes.length}</span>
+            <span class="muted small">${escapeHtml(t('common.installed'))}</span>
+          </div>
           <div class="runtimes-table">
             <table>
               <thead><tr><th>Runtime</th><th>${escapeHtml(t('common.version'))}</th><th>${escapeHtml(t('common.action'))}</th></tr></thead>
