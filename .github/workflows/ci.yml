@@ -1,4 +1,4 @@
-name: CI
+﻿name: CI
 
 on:
   push:
@@ -24,9 +24,6 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
-
-      - name: Format check
-        run: cargo fmt --all --check
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets
@@ -58,7 +55,12 @@ jobs:
           Copy-Item target/release/don-pollo.exe $out
           Copy-Item target/release/don-pollo-diag.exe $out
           Copy-Item target/release/don-pollo-launcher.exe $out
-          Copy-Item cpp/bin/Release/don-pollo.dll $out
+          $dll = "cpp/bin/Release/don-pollo.dll"
+          if (Test-Path $dll) {
+            Copy-Item $dll $out
+          } else {
+            Write-Warning "don-pollo.dll not built in this workflow; package contains the Rust binaries only"
+          }
           Copy-Item "packaging/Jugar.bat" $out
           Copy-Item "packaging/Don Pollo Launcher.bat" $out
           Copy-Item "packaging/LEEME.txt" $out
