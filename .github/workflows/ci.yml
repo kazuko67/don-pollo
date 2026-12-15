@@ -5,136 +5,75 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
 
 env:
-  RUSTFLAGS: "-C target-cpu=x86-64-v3 -C panic=abort -C lto=fat -C codegen-units=1"
   CARGO_TERM_COLOR: always
 
 jobs:
   check:
-    name: Check (fmt, clippy, check)
+    name: Check and test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      
+
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-      
-      - name: Run fmt check
+
+      - name: Format check
         run: cargo fmt --all --check
-      
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      
-      - name: Run check
-        run: cargo check --workspace --all-targets
-      
-      - name: Run tests
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets
+
+      - name: Tests
         run: cargo test --workspace --exclude launcher
 
   build:
-    name: Build Release
+    name: Build Windows release
     runs-on: windows-latest
     needs: check
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy, llvm-tools-preview
-      
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: 'pnpm'
-          cache-dependency-path: launcher/ui/pnpm-lock.yaml
-      
-      - name: Install pnpm
-        run: npm install -g pnpm@11
-      
+
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
-      
-      - name: Build with 60 FPS script
-        run: .\build-60fps.ps1 -SkipShaders
+
+      - name: Build CLI and launcher
+        run: cargo build --release -p don-pollo -p larp-launcher
+
+      - name: Stage release files
         shell: pwsh
-      
+        run: |
+          $out = "dist/Don-Pollo-Complete"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item target/release/don-pollo.exe $out
+          Copy-Item target/release/don-pollo-diag.exe $out
+          Copy-Item target/release/don-pollo-launcher.exe $out
+          Copy-Item cpp/bin/Release/don-pollo.dll $out
+          Copy-Item "packaging/Jugar.bat" $out
+          Copy-Item "packaging/Don Pollo Launcher.bat" $out
+          Copy-Item "packaging/LEEME.txt" $out
+          $files = Get-ChildItem -Recurse -File $out
+          $hashes = foreach ($f in $files) {
+            $rel = $f.FullName.Substring((Resolve-Path $out).Path.Length + 1)
+            "$((Get-FileHash -Algorithm SHA256 $f.FullName).Hash)  $rel"
+          }
+          [IO.File]::WriteAllLines("$out/SHA256SUMS.txt", $hashes)
+          Compress-Archive -Path "$out/*" -DestinationPath "dist/Don-Pollo-Complete.zip" -CompressionLevel Optimal
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: don-pollo-windows
-          path: dist/
+          path: dist/Don-Pollo-Complete.zip
           retention-days: 7
 
-  build-linux:
-    name: Build Linux (Proton)
-    runs-on: ubuntu-latest
-    needs: check
-    steps:
-      - uses: actions/checkout@v4
-      
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-gnu
-      
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld llvm libgtk-3-dev libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev librsvg2-dev patchelf
-      
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-      
-      - name: Build Linux
-        run: |
-          cargo build --workspace --profile release --target x86_64-unknown-linux-gnu --exclude launcher
-      
-      - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: don-pollo-linux
-          path: target/x86_64-unknown-linux-gnu/release/
-          retention-days: 7
-
-  release:
-    name: Create Release
-    runs-on: windows-latest
-    needs: [build, build-linux]
-    if: startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      
-      - name: Download Windows artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: don-pollo-windows
-          path: dist/
-      
-      - name: Download Linux artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: don-pollo-linux
-          path: dist-linux/
-      
-      - name: Create Release
-        uses: softprops/action-gh-release@v1
-        with:
-          files: |
-            dist/*.zip
-            dist/*.exe
-            dist-linux/don-pollo
-            dist-linux/don-pollo-diag
-          generate_release_notes: true

@@ -10,7 +10,7 @@ param(
     [switch]$SkipInstaller,
     [switch]$SkipBuild,
     [string]$TargetDir,
-    [string]$Version = "0.1.0-dev"
+    [string]$Version = "0.2.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,7 +26,7 @@ $distDir = "dist/larp-unified-v$Version"
 if (Test-Path $distDir) { Remove-Item -Recurse -Force $distDir }
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
-# ─── Copy Runtime ───
+# â”€â”€â”€ Copy Runtime â”€â”€â”€
 $runtimeFiles = @(
     "target/release/don-pollo.exe",
     "target/release/don-pollo-diag.exe",
@@ -38,7 +38,7 @@ foreach ($f in $runtimeFiles) {
     if (Test-Path $f) { Copy-Item $f "$distDir/bin/" -Force }
 }
 
-# ─── Copy Launcher ───
+# â”€â”€â”€ Copy Launcher â”€â”€â”€
 if (Test-Path "launcher/target/release/bundle") {
     Write-Host "Copying launcher..." -ForegroundColor Gray
     $bundles = Get-ChildItem "launcher/target/release/bundle" -Directory
@@ -47,13 +47,13 @@ if (Test-Path "launcher/target/release/bundle") {
     }
 }
 
-# ─── Copy Shaders ───
+# â”€â”€â”€ Copy Shaders â”€â”€â”€
 if (Test-Path "shaders/replace") {
     Write-Host "Copying shaders..." -ForegroundColor Gray
     Copy-Item "shaders/replace" "$distDir/shader-replace" -Recurse -Force
 }
 
-# ─── Copy Runtimes ───
+# â”€â”€â”€ Copy Runtimes â”€â”€â”€
 $runtimes = @("D3D12", "dlss", "fsr", "xess", "streamline", "mfg", "SDL3")
 foreach ($rt in $runtimes) {
     if (Test-Path $rt) {
@@ -61,7 +61,7 @@ foreach ($rt in $runtimes) {
     }
 }
 
-# ─── Launch Scripts ───
+# â”€â”€â”€ Launch Scripts â”€â”€â”€
 @"
 @echo off
 cd /d "%~dp0"
@@ -86,10 +86,10 @@ cd /d "%~dp0"
 launcher\don-pollo-launcher.exe
 "@ | Set-Content "$distDir/launcher.cmd" -Encoding ASCII
 
-# ─── Portable marker ───
+# â”€â”€â”€ Portable marker â”€â”€â”€
 New-Item -ItemType File -Force -Path "$distDir/don-pollo-portable.txt" | Out-Null
 
-# ─── SHA256SUMS ───
+# â”€â”€â”€ SHA256SUMS â”€â”€â”€
 Write-Host "Generating SHA256SUMS.txt..." -ForegroundColor Gray
 $files = Get-ChildItem -Recurse -File $distDir | Where-Object { $_.Extension -in @(".exe", ".dll", ".cmd", ".txt", ".ini") }
 $hashes = @()
@@ -100,11 +100,11 @@ foreach ($f in $files) {
 }
 [System.IO.File]::WriteAllLines("$distDir/SHA256SUMS.txt", $hashes)
 
-# ─── Portable ZIP ───
+# â”€â”€â”€ Portable ZIP â”€â”€â”€
 Write-Host "Creating portable ZIP..." -ForegroundColor Gray
 Compress-Archive -Path "$distDir\*" -DestinationPath "$distDir-portable.zip" -CompressionLevel Optimal
 
-# ─── NSIS Installer ───
+# â”€â”€â”€ NSIS Installer â”€â”€â”€
 if (-not $SkipInstaller) {
     Write-Host "Building NSIS installer..." -ForegroundColor Gray
     $nsisScript = @"
@@ -166,7 +166,7 @@ FunctionEnd
     if ($LASTEXITCODE -ne 0) { Write-Host "NSIS build failed" -ForegroundColor Red }
 }
 
-Write-Host "`n✓ Packaging complete!" -ForegroundColor Green
+Write-Host "`nâœ“ Packaging complete!" -ForegroundColor Green
 Write-Host "Portable: $distDir-portable.zip" -ForegroundColor Cyan
 if (-not $SkipInstaller) { Write-Host "Installer: $distDir\LARP-Unified-$Version-Setup.exe" -ForegroundColor Cyan }
 Write-Host "SHA256: $distDir\SHA256SUMS.txt" -ForegroundColor Cyan

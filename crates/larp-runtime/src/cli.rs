@@ -61,6 +61,18 @@ pub enum Commands {
 
         #[arg(long, help = "Request ultrawide aspect handling")]
         ultrawide: bool,
+
+        #[arg(long, help = "Enable Reflex 2 Frame Warp (needs nvngx_latewarp.dll)")]
+        frame_warp: bool,
+
+        #[arg(long, value_name = "DEG", help = "Frame Warp reach in degrees (0.5-15, default 1.9)")]
+        frame_warp_reach: Option<f32>,
+
+        #[arg(long, help = "Keep Frame Warp active together with DLSS Frame Generation")]
+        frame_warp_with_fg: bool,
+
+        #[arg(long, help = "Enable DLSS 5 Neural Rendering when the backend is present")]
+        neural_rendering: bool,
     },
     
     /// Configure NVIDIA shader cache profile

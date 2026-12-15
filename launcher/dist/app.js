@@ -42,6 +42,12 @@
       'graphics.fg': 'Frame Generation', 'graphics.reflex': 'Reflex (baja latencia)',
       'graphics.hdr': 'HDR10', 'graphics.ultrawide': 'Ultrawide',
       'graphics.note': 'Estos ajustes se guardan y se pasan al runtime al lanzar el juego.',
+      'graphics.advanced': 'Reflex 2 y Neural Rendering',
+      'graphics.frameWarp': 'Frame Warp (Reflex 2)',
+      'graphics.frameWarpReach': 'Alcance del Frame Warp',
+      'graphics.frameWarpWithFg': 'Mantener Frame Warp con Frame Generation',
+      'graphics.neuralRendering': 'DLSS 5 Neural Rendering',
+      'graphics.advancedNote': 'Solo se activan si el backend y la DLL correspondientes están instalados; el estado real se registra en el log y en el overlay (F10).',
       'controls.title': 'Mando y entrada', 'controls.deadzone': 'Zona muerta del mando',
       'controls.invertY': 'Invertir eje Y (mando)',
       'controls.note': 'La zona muerta y la inversión de Y se aplican al juego mediante el hook de XInput del runtime.',
@@ -55,10 +61,12 @@
       'problems.reset': 'Reiniciar ajustes del launcher',
       'problems.pending': 'Pendiente de reinicio',
       'runtimes.title': 'Dependencias de runtime',
-      'runtimes.sub': 'DLSS, FSR, XeSS y MFG Unlocker son los backends reales de upscaling y Frame Gen. Se descargan verificadas y se copian junto al motor y al juego.',
+      'runtimes.sub': 'DLSS 310.9, Reflex 2 Frame Warp, DLSS 5 NR, Streamline, SM86 INT8, FSR y XeSS. Descargas verificadas por SHA-256 y copiadas junto al motor y al juego.',
       'runtimes.required': 'Requerido', 'runtimes.optional': 'Opcional',
       'runtimes.verify': 'Verificar todos', 'runtimes.downloading': 'Descargando...',
       'runtimes.hash': 'Verificado por SHA-256',
+      'runtimes.recommended': 'Instalar recomendados',
+      'runtimes.recommendedNote': 'Elige el set según tu GPU. DLSS 5 NR queda fuera por su tamaño (745 MB) y su carácter experimental.',
       'language.title': 'Idioma del launcher', 'language.sub': 'Se aplica al instante y se guarda para la próxima vez.',
       'saves.title': 'Partidas', 'saves.sub': 'Descubre, importa y respalda partidas de Don Pollo, VODKA y LarpCity.',
       'saves.import': 'Importar', 'saves.backup': 'Respaldar ahora', 'saves.backups': 'Copias de seguridad',
@@ -111,6 +119,12 @@
       'graphics.fg': 'Frame Generation', 'graphics.reflex': 'Reflex (low latency)',
       'graphics.hdr': 'HDR10', 'graphics.ultrawide': 'Ultrawide',
       'graphics.note': 'These settings are saved and forwarded to the runtime when the game launches.',
+      'graphics.advanced': 'Reflex 2 and Neural Rendering',
+      'graphics.frameWarp': 'Frame Warp (Reflex 2)',
+      'graphics.frameWarpReach': 'Frame Warp reach',
+      'graphics.frameWarpWithFg': 'Keep Frame Warp with Frame Generation',
+      'graphics.neuralRendering': 'DLSS 5 Neural Rendering',
+      'graphics.advancedNote': 'They only activate when the matching backend DLL is installed; the real state is logged and shown in the F10 overlay.',
       'controls.title': 'Controller and input', 'controls.deadzone': 'Controller deadzone',
       'controls.invertY': 'Invert Y axis (controller)',
       'controls.note': 'Deadzone and Y inversion are applied to the game by the runtime XInput hook.',
@@ -124,10 +138,12 @@
       'problems.reset': 'Reset launcher settings',
       'problems.pending': 'Pending reboot',
       'runtimes.title': 'Runtime dependencies',
-      'runtimes.sub': 'DLSS, FSR, XeSS and MFG Unlocker are the real upscaling and Frame Gen backends. Verified downloads are copied next to the engine and the game.',
+      'runtimes.sub': 'DLSS 310.9, Reflex 2 Frame Warp, DLSS 5 NR, Streamline, SM86 INT8, FSR and XeSS. SHA-256 verified downloads copied next to the engine and the game.',
       'runtimes.required': 'Required', 'runtimes.optional': 'Optional',
       'runtimes.verify': 'Verify all', 'runtimes.downloading': 'Downloading...',
       'runtimes.hash': 'Verified by SHA-256',
+      'runtimes.recommended': 'Install recommended',
+      'runtimes.recommendedNote': 'Picks the set for your GPU. DLSS 5 NR stays optional because it is 745 MB and experimental.',
       'language.title': 'Launcher language', 'language.sub': 'Applied instantly and saved for next time.',
       'saves.title': 'Saves', 'saves.sub': 'Discover, import and back up Don Pollo, VODKA and LarpCity saves.',
       'saves.import': 'Import', 'saves.backup': 'Back up now', 'saves.backups': 'Backups',
@@ -527,10 +543,29 @@
             <div class="setting-item"><label class="toggle-label"><input type="checkbox" id="gfx-ultrawide"${graphics.ultrawide ? ' checked' : ''}><span>${escapeHtml(t('graphics.ultrawide'))}</span></label></div>
           </div>
         </div>
+        <div class="card">
+          <h2>${escapeHtml(t('graphics.advanced'))}</h2>
+          <p class="setting-description">${escapeHtml(t('graphics.advancedNote'))}</p>
+          <div class="setting-grid">
+            <div class="setting-item"><label class="toggle-label"><input type="checkbox" id="gfx-frame-warp"${graphics.frame_warp ? ' checked' : ''}><span>${escapeHtml(t('graphics.frameWarp'))}</span></label></div>
+            <div class="setting-item"><label class="toggle-label"><input type="checkbox" id="gfx-frame-warp-fg"${graphics.frame_warp_with_fg ? ' checked' : ''}><span>${escapeHtml(t('graphics.frameWarpWithFg'))}</span></label></div>
+            <div class="setting-item">
+              <label>${escapeHtml(t('graphics.frameWarpReach'))}: <span id="frame-warp-reach-val">${Number(graphics.frame_warp_reach).toFixed(1)}°</span></label>
+              <input type="range" id="gfx-frame-warp-reach" min="0.5" max="15" step="0.1" value="${graphics.frame_warp_reach}">
+            </div>
+            <div class="setting-item"><label class="toggle-label"><input type="checkbox" id="gfx-neural-rendering"${graphics.neural_rendering ? ' checked' : ''}><span>${escapeHtml(t('graphics.neuralRendering'))}</span></label></div>
+          </div>
+        </div>
       </div>`;
   }
 
   function attachGraphicsListeners() {
+    const reach = document.getElementById('gfx-frame-warp-reach');
+    if (reach) {
+      reach.addEventListener('input', () => {
+        document.getElementById('frame-warp-reach-val').textContent = Number(reach.value).toFixed(1) + '°';
+      });
+    }
     const mapping = {
       'gfx-resolution': v => { const [w, h] = v.split('x').map(Number); return { resolution: [w, h] }; },
       'gfx-console': v => ({ console: v }),
@@ -542,6 +577,10 @@
       'gfx-reflex': v => ({ reflex: v }),
       'gfx-hdr': v => ({ hdr: v }),
       'gfx-ultrawide': v => ({ ultrawide: v }),
+      'gfx-frame-warp': v => ({ frame_warp: v }),
+      'gfx-frame-warp-fg': v => ({ frame_warp_with_fg: v }),
+      'gfx-neural-rendering': v => ({ neural_rendering: v }),
+      'gfx-frame-warp-reach': v => ({ frame_warp_reach: parseFloat(v) }),
     };
     Object.entries(mapping).forEach(([id, mapper]) => {
       const el = document.getElementById(id);
@@ -685,6 +724,7 @@
         <div class="card">
           <h2>${escapeHtml(t('runtimes.title'))}</h2>
           <p class="setting-description">${escapeHtml(t('runtimes.sub'))}</p>
+          <p class="setting-description muted">${escapeHtml(t('runtimes.recommendedNote'))}</p>
           <div class="runtimes-table">
             <table>
               <thead><tr><th>Runtime</th><th>${escapeHtml(t('common.version'))}</th><th>${escapeHtml(t('common.action'))}</th></tr></thead>
@@ -703,6 +743,7 @@
             </table>
           </div>
           <button class="btn btn-secondary mt-4" id="verify-runtimes">${escapeHtml(t('runtimes.verify'))}</button>
+          <button class="btn btn-primary mt-4" id="install-recommended-runtimes">${escapeHtml(t('runtimes.recommended'))}</button>
         </div>
       </div>`;
   }
@@ -722,6 +763,21 @@
     });
     document.getElementById('verify-runtimes').addEventListener('click', async () => {
       try { runtimes = await call('verify_runtimes'); showTab('runtimes'); } catch (_) {}
+    });
+    const recommended = document.getElementById('install-recommended-runtimes');
+    if (recommended) recommended.addEventListener('click', async () => {
+      recommended.disabled = true;
+      recommended.textContent = t('runtimes.downloading');
+      try {
+        const message = await call('install_recommended_runtimes');
+        toast(message, 'ok');
+        runtimes = await invoke('get_runtimes_status');
+        gpuInfo = await invoke('get_gpu_info');
+        showTab('runtimes');
+      } catch (_) {
+        recommended.disabled = false;
+        recommended.textContent = t('runtimes.recommended');
+      }
     });
   }
 

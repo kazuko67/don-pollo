@@ -26,9 +26,11 @@
 #include <d3d11.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <psapi.h>
 #include <xinput.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -42,6 +44,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <winver.h>
 
 namespace donpollo {
 namespace {
@@ -83,6 +86,68 @@ std::atomic<uint32_t> g_frameGenMode{0};
 std::mutex g_configMutex;
 std::string g_upscaler = "auto";
 std::string g_frameGenType;
+
+// ── Runtime features added from VODKA v0.7.5 (Reflex 2 / DLSS 5) ──
+struct FeatureConfig {
+    bool frameWarp = false;
+    float frameWarpReach = 1.9f;      // 0.5 .. 15.0 degrees
+    bool frameWarpWithFg = true;
+    bool frameWarpFgField = true;
+    float frameWarpOrbit = 0.0f;      // 0 = rotate around the eye
+    float frameWarpPitch = 0.0f;
+    uint32_t frameWarpEdgePad = 96;   // mirrored pixels per edge
+    uint32_t frameWarpInputDelayMs = 0;
+    bool frameWarpTrace = false;
+    bool neuralRendering = false;
+    std::string neuralRenderingBackend = "auto";
+    std::string fgBackend = "auto";
+};
+std::mutex g_featureMutex;
+FeatureConfig g_features;
+
+struct BackendInfo {
+    std::wstring name;
+    std::wstring path;
+    std::string version;
+};
+std::mutex g_backendMutex;
+std::vector<BackendInfo> g_backends;
+std::vector<HMODULE> g_backendModules;
+HMODULE g_latewarpModule = nullptr;
+HMODULE g_neuralModule = nullptr;
+HMODULE g_streamlineModule = nullptr;
+
+// 0 = off, 1 = armed, 2 = missing DLL, 3 = FG unsupported, 4 = load failed
+std::atomic<int> g_frameWarpState{0};
+// 0 = off, 1 = armed (signed), 2 = armed (compat), 3 = missing DLL, 4 = load failed
+std::atomic<int> g_neuralState{0};
+// 0 = off, 1 = backend loaded, 2 = no backend
+std::atomic<int> g_fgState{0};
+std::atomic<bool> g_overlayVisible{false};
+std::atomic<uint64_t> g_fullscreenRecoveries{0};
+
+// Frame-time ring for real p50 / p99 telemetry.
+std::mutex g_frameTimeMutex;
+std::array<float, 240> g_frameTimes{};
+size_t g_frameTimePos = 0;
+size_t g_frameTimeCount = 0;
+std::atomic<int64_t> g_lastPresentTicks{0};
+std::atomic<float> g_frameTimeP50{0.0f};
+std::atomic<float> g_frameTimeP99{0.0f};
+std::atomic<uint64_t> g_processRamMb{0};
+std::atomic<uint64_t> g_processCommitMb{0};
+std::atomic<uint64_t> g_systemRamFreeMb{0};
+std::atomic<uint64_t> g_systemCommitFreeMb{0};
+std::atomic<uint64_t> g_vramUsedMb{0};
+std::atomic<uint64_t> g_vramBudgetMb{0};
+
+// Lightweight GDI overlay (F10 / View+Menu) with live telemetry.
+std::mutex g_overlayMutex;
+std::wstring g_overlayText;
+HWND g_overlayHwnd = nullptr;
+HANDLE g_overlayThread = nullptr;
+DWORD g_overlayThreadId = 0;
+std::atomic<bool> g_overlayStop{false};
 
 // Captured objects
 std::mutex g_objectMutex;
@@ -184,6 +249,138 @@ std::string Trim(std::string s) {
     return s;
 }
 
+float EnvFloat(const char* name, float fallback) {
+    std::string v = EnvString(name);
+    if (v.empty()) return fallback;
+    try {
+        return std::stof(v);
+    } catch (...) {
+        return fallback;
+    }
+}
+
+uint32_t EnvUInt(const char* name, uint32_t fallback) {
+    std::string v = EnvString(name);
+    if (v.empty()) return fallback;
+    try {
+        long n = std::stol(v);
+        if (n < 0) return fallback;
+        return static_cast<uint32_t>(n);
+    } catch (...) {
+        return fallback;
+    }
+}
+
+std::wstring JoinPath(const std::wstring& dir, const std::wstring& name) {
+    if (dir.empty()) return name;
+    wchar_t last = dir.back();
+    if (last == L'\\' || last == L'/') return dir + name;
+    return dir + L"\\" + name;
+}
+
+// Every place a runtime DLL may live: beside the injected DLL, beside the
+// game executable, and the vendor subfolders the launcher installs into.
+std::vector<std::wstring> RuntimeSearchDirs() {
+    std::vector<std::wstring> dirs;
+    auto add = [&dirs](const std::wstring& dir) {
+        if (dir.empty()) return;
+        for (const auto& existing : dirs) {
+            if (_wcsicmp(existing.c_str(), dir.c_str()) == 0) return;
+        }
+        dirs.push_back(dir);
+    };
+    const std::wstring moduleDir = ModuleDir(g_module);
+    const std::wstring exeDir = ExeDir();
+    add(moduleDir);
+    add(exeDir);
+    for (const wchar_t* sub : {L"dlss", L"streamline", L"dlss-nr-compat", L"dlss-int8", L"dlssg_sm86", L"fsr", L"xess", L"mfg"}) {
+        if (!moduleDir.empty()) add(JoinPath(moduleDir, sub));
+        if (!exeDir.empty()) add(JoinPath(exeDir, sub));
+    }
+    return dirs;
+}
+
+std::wstring FindRuntimeFile(const wchar_t* name) {
+    if (!name || !*name) return {};
+    for (const auto& dir : RuntimeSearchDirs()) {
+        std::wstring full = JoinPath(dir, name);
+        if (GetFileAttributesW(full.c_str()) != INVALID_FILE_ATTRIBUTES) return full;
+    }
+    return {};
+}
+
+std::string FileVersionString(const std::wstring& path) {
+    DWORD ignored = 0;
+    DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+    if (size == 0) return {};
+    std::vector<BYTE> data(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data())) return {};
+    VS_FIXEDFILEINFO* info = nullptr;
+    UINT len = 0;
+    if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<LPVOID*>(&info), &len) || !info) return {};
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%u.%u.%u.%u",
+        static_cast<unsigned>(HIWORD(info->dwFileVersionMS)),
+        static_cast<unsigned>(LOWORD(info->dwFileVersionMS)),
+        static_cast<unsigned>(HIWORD(info->dwFileVersionLS)),
+        static_cast<unsigned>(LOWORD(info->dwFileVersionLS)));
+    return buf;
+}
+
+void Logf(int level, const char* fmt, ...);
+
+void RegisterBackend(const wchar_t* name, const std::wstring& path) {
+    if (path.empty()) return;
+    BackendInfo info;
+    info.name = name ? name : L"";
+    info.path = path;
+    info.version = FileVersionString(path);
+    {
+        std::lock_guard<std::mutex> lock(g_backendMutex);
+        for (const auto& existing : g_backends) {
+            if (_wcsicmp(existing.path.c_str(), path.c_str()) == 0) return;
+        }
+        g_backends.push_back(info);
+    }
+    Logf(1, "DonPollo: runtime %s %s (%s)",
+        WideToUtf8(name).c_str(),
+        WideToUtf8(path.c_str()).c_str(),
+        info.version.empty() ? "version unknown" : info.version.c_str());
+}
+
+void ScanKnownBackends() {
+    struct Known {
+        const wchar_t* name;
+    };
+    const Known known[] = {
+        {L"nvngx_dlss.dll"},
+        {L"nvngx_dlssg.dll"},
+        {L"nvngx_dlssd.dll"},
+        {L"nvngx_dlssnr.dll"},
+        {L"nvngx_latewarp.dll"},
+        {L"sl.interposer.dll"},
+        {L"sl.common.dll"},
+        {L"sl.dlss_g.dll"},
+        {L"sl.reflex.dll"},
+        {L"sl.pcl.dll"},
+        {L"dlssg_sm86.dll"},
+        {L"MFGUnlocker.dll"},
+        {L"OptiScaler.dll"},
+        {L"ffx_fsr3upscaler.dll"},
+        {L"libxess.dll"},
+        {L"libxess_fg.dll"},
+    };
+    for (const auto& entry : known) {
+        std::wstring path = FindRuntimeFile(entry.name);
+        if (!path.empty()) RegisterBackend(entry.name, path);
+    }
+    // SM86 ships its loader as version.dll inside the private package folder.
+    for (const wchar_t* relative : {L"dlssg_sm86\\version.dll", L"dlss-int8\\dlssg_sm86\\version.dll"}) {
+        std::wstring path = FindRuntimeFile(relative);
+        if (!path.empty()) RegisterBackend(relative, path);
+    }
+}
+
 void LogLine(int level, const char* buf) {
     std::lock_guard<std::mutex> lock(g_logMutex);
 
@@ -252,6 +449,8 @@ using DrawIndexedInstancedFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandLis
 using DispatchFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT);
 using CopyBufferRegionFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64, UINT64);
 using ResourceBarrierFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*);
+using SetFullscreenStateFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, BOOL, IDXGIOutput*);
+using ResizeTargetFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, const DXGI_MODE_DESC*);
 
 PresentFn g_originalPresent = nullptr;
 Present1Fn g_originalPresent1 = nullptr;
@@ -271,10 +470,398 @@ DrawIndexedInstancedFn g_originalDrawIndexedInstanced = nullptr;
 DispatchFn g_originalDispatch = nullptr;
 CopyBufferRegionFn g_originalCopyBufferRegion = nullptr;
 ResourceBarrierFn g_originalResourceBarrier = nullptr;
+SetFullscreenStateFn g_originalSetFullscreenState = nullptr;
+ResizeTargetFn g_originalResizeTarget = nullptr;
+
+void RecordFrameTime() {
+    static LARGE_INTEGER freq = [] {
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        return f;
+    }();
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    int64_t prev = g_lastPresentTicks.exchange(now.QuadPart);
+    if (prev == 0 || freq.QuadPart == 0) return;
+    double ms = static_cast<double>(now.QuadPart - prev) * 1000.0 / static_cast<double>(freq.QuadPart);
+    if (ms <= 0.0 || ms > 1000.0) return;
+    std::lock_guard<std::mutex> lock(g_frameTimeMutex);
+    g_frameTimes[g_frameTimePos] = static_cast<float>(ms);
+    g_frameTimePos = (g_frameTimePos + 1) % g_frameTimes.size();
+    if (g_frameTimeCount < g_frameTimes.size()) ++g_frameTimeCount;
+}
+
+void UpdateFrameTimePercentiles() {
+    std::lock_guard<std::mutex> lock(g_frameTimeMutex);
+    if (g_frameTimeCount == 0) return;
+    std::array<float, 240> copy{};
+    std::copy_n(g_frameTimes.begin(), g_frameTimeCount, copy.begin());
+    std::sort(copy.begin(), copy.begin() + static_cast<std::ptrdiff_t>(g_frameTimeCount));
+    const size_t n = g_frameTimeCount;
+    g_frameTimeP50.store(copy[(n - 1) * 50 / 100]);
+    g_frameTimeP99.store(copy[(n - 1) * 99 / 100]);
+}
+
+void UpdateMemoryTelemetry() {
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    pmc.cb = sizeof(pmc);
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
+        g_processRamMb.store(static_cast<uint64_t>(pmc.WorkingSetSize / (1024 * 1024)));
+        g_processCommitMb.store(static_cast<uint64_t>(pmc.PagefileUsage / (1024 * 1024)));
+    }
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms)) {
+        g_systemRamFreeMb.store(static_cast<uint64_t>(ms.ullAvailPhys / (1024 * 1024)));
+        g_systemCommitFreeMb.store(static_cast<uint64_t>(ms.ullAvailPageFile / (1024 * 1024)));
+    }
+}
+
+const char* FrameWarpStateName(int state) {
+    switch (state) {
+        case 1: return "armed";
+        case 2: return "no latewarp DLL";
+        case 3: return "FG unsupported (FSR/XeSS FG)";
+        case 4: return "latewarp load failed";
+        default: return "off";
+    }
+}
+
+const char* NeuralStateName(int state) {
+    switch (state) {
+        case 1: return "armed (NVIDIA-signed)";
+        case 2: return "armed (openNR compat)";
+        case 3: return "no nvngx_dlssnr.dll";
+        case 4: return "DLSS NR load failed";
+        default: return "off";
+    }
+}
+
+bool UpscalerIsAmdOrIntel() {
+    std::lock_guard<std::mutex> lock(g_configMutex);
+    return g_upscaler == "fsr" || g_upscaler == "xess";
+}
+
+std::wstring FindNeuralRenderingDll(const std::string& backend) {
+    if (backend == "compat") {
+        return FindRuntimeFile(L"dlss-nr-compat\\nvngx_dlssnr.dll");
+    }
+    if (backend == "native") {
+        return FindRuntimeFile(L"dlss\\nvngx_dlssnr.dll");
+    }
+    std::wstring path = FindRuntimeFile(L"dlss\\nvngx_dlssnr.dll");
+    if (path.empty()) path = FindRuntimeFile(L"dlss-nr-compat\\nvngx_dlssnr.dll");
+    if (path.empty()) path = FindRuntimeFile(L"nvngx_dlssnr.dll");
+    return path;
+}
+
+void ApplyFeatureConfig() {
+    FeatureConfig cfg;
+    cfg.frameWarp = EnvBool("LARP_FRAME_WARP", EnvBool("DONPOLLO_FRAME_WARP", false));
+    cfg.frameWarpReach = std::clamp(
+        EnvFloat("LARP_FRAME_WARP_MAX_DEG", EnvFloat("DONPOLLO_FRAME_WARP_MAX_DEG", 1.9f)),
+        0.5f, 15.0f);
+    cfg.frameWarpWithFg = EnvBool("LARP_FRAME_WARP_WITH_FG", true);
+    cfg.frameWarpFgField = EnvBool("LARP_FRAME_WARP_FG_FIELD", true);
+    cfg.frameWarpOrbit = std::clamp(EnvFloat("LARP_FRAME_WARP_ORBIT", 0.0f), 0.0f, 1.0f);
+    cfg.frameWarpPitch = std::clamp(EnvFloat("LARP_FRAME_WARP_PITCH", 0.0f), 0.0f, 1.0f);
+    cfg.frameWarpEdgePad = std::min<uint32_t>(EnvUInt("LARP_FRAME_WARP_EDGE_PAD", 96), 256);
+    cfg.frameWarpEdgePad &= ~7u;
+    cfg.frameWarpInputDelayMs = std::min<uint32_t>(EnvUInt("LARP_FRAME_WARP_INPUT_DELAY_MS", 0), 50);
+    cfg.frameWarpTrace = EnvBool("LARP_FRAME_WARP_TRACE", false);
+    cfg.neuralRendering = EnvBool("LARP_NEURAL_RENDERING", EnvBool("DONPOLLO_NEURAL_RENDERING", false));
+    cfg.neuralRenderingBackend = EnvString("LARP_NR_BACKEND");
+    if (cfg.neuralRenderingBackend.empty()) cfg.neuralRenderingBackend = EnvString("DONPOLLO_NR_BACKEND");
+    if (cfg.neuralRenderingBackend.empty()) cfg.neuralRenderingBackend = "auto";
+    cfg.fgBackend = EnvString("LARP_FG_BACKEND");
+    if (cfg.fgBackend.empty()) cfg.fgBackend = EnvString("DONPOLLO_FG_BACKEND");
+    if (cfg.fgBackend.empty()) cfg.fgBackend = "auto";
+
+    {
+        std::lock_guard<std::mutex> lock(g_featureMutex);
+        g_features = cfg;
+    }
+
+    int fwState = 0;
+    if (cfg.frameWarp) {
+        if (g_frameGenEnabled.load() && UpscalerIsAmdOrIntel()) {
+            fwState = 3;
+            Logf(1, "DonPollo: frame warp off: FSR/XeSS frame generation takes no distortion field");
+        } else {
+            std::wstring latewarp = FindRuntimeFile(L"nvngx_latewarp.dll");
+            if (latewarp.empty()) {
+                fwState = 2;
+                Logf(1, "DonPollo: frame warp off: nvngx_latewarp.dll not found (install it from Runtimes)");
+            } else {
+                g_latewarpModule = LoadLibraryW(latewarp.c_str());
+                if (!g_latewarpModule) {
+                    fwState = 4;
+                    Logf(2, "DonPollo: frame warp off: LoadLibrary(%s) failed error=%lu",
+                        WideToUtf8(latewarp.c_str()).c_str(), GetLastError());
+                } else {
+                    fwState = 1;
+                    RegisterBackend(L"nvngx_latewarp.dll", latewarp);
+                    Logf(1, "DonPollo: frame warp armed (reach %.2f deg, with_fg=%d, fg_field=%d, orbit=%.2f, pitch=%.2f, edge_pad=%u, input_delay=%u ms)",
+                        cfg.frameWarpReach, cfg.frameWarpWithFg ? 1 : 0, cfg.frameWarpFgField ? 1 : 0,
+                        cfg.frameWarpOrbit, cfg.frameWarpPitch, cfg.frameWarpEdgePad, cfg.frameWarpInputDelayMs);
+                }
+            }
+        }
+    }
+    g_frameWarpState.store(fwState);
+
+    int nrState = 0;
+    if (cfg.neuralRendering) {
+        std::wstring nr = FindNeuralRenderingDll(cfg.neuralRenderingBackend);
+        if (nr.empty()) {
+            nrState = 3;
+            Logf(1, "DonPollo: DLSS 5 Neural Rendering off: nvngx_dlssnr.dll not found (install dlss-nr or dlss-nr-compat)");
+        } else {
+            g_neuralModule = LoadLibraryW(nr.c_str());
+            if (!g_neuralModule) {
+                nrState = 4;
+                Logf(2, "DonPollo: DLSS 5 Neural Rendering off: LoadLibrary(%s) failed error=%lu",
+                    WideToUtf8(nr.c_str()).c_str(), GetLastError());
+            } else {
+                const bool compat = WideToUtf8(nr.c_str()).find("dlss-nr-compat") != std::string::npos;
+                nrState = compat ? 2 : 1;
+                RegisterBackend(L"nvngx_dlssnr.dll", nr);
+                Logf(1, "DonPollo: DLSS 5 Neural Rendering armed (%s backend)",
+                    compat ? "openNR compat" : "NVIDIA-signed");
+            }
+        }
+    }
+    g_neuralState.store(nrState);
+
+    if (cfg.frameWarp || cfg.neuralRendering) {
+        Logf(1, "DonPollo: feature tuning frame_warp=%s reach=%.2f neural=%s fg_backend=%s",
+            FrameWarpStateName(fwState), cfg.frameWarpReach, NeuralStateName(nrState), cfg.fgBackend.c_str());
+    }
+}
+
+// ── GDI overlay ─────────────────────────────────────────────────────────────
+constexpr UINT kOverlayRefresh = WM_APP + 0x51;
+
+std::wstring Utf8ToWideLocal(const std::string& s) {
+    return Utf8ToWide(s.c_str());
+}
+
+std::wstring BuildOverlayText() {
+    std::string backends;
+    {
+        std::lock_guard<std::mutex> lock(g_backendMutex);
+        for (size_t i = 0; i < g_backends.size() && i < 8; ++i) {
+            if (i) backends += ", ";
+            backends += WideToUtf8(g_backends[i].name.c_str());
+        }
+    }
+    if (backends.empty()) backends = "none";
+    std::string fgMode;
+    {
+        std::lock_guard<std::mutex> lock(g_configMutex);
+        fgMode = g_frameGenType.empty() ? "off" : g_frameGenType;
+    }
+    float warpReach = 1.9f;
+    {
+        std::lock_guard<std::mutex> lock(g_featureMutex);
+        warpReach = g_features.frameWarpReach;
+    }
+    wchar_t line[512] = {};
+    std::wstring out;
+    out += L"DON POLLO  ";
+    out += Utf8ToWide(Version());
+    out += L"\r\n";
+
+    swprintf_s(line, L"FPS %u  |  p50 %.1f ms  |  p99 %.1f ms\r\n",
+        g_fps.load(), g_frameTimeP50.load(), g_frameTimeP99.load());
+    out += line;
+    swprintf_s(line, L"Presents %llu  |  Draws %llu  |  Dispatches %llu\r\n",
+        static_cast<unsigned long long>(g_presentCount.load()),
+        static_cast<unsigned long long>(g_drawCount.load()),
+        static_cast<unsigned long long>(g_dispatchCount.load()));
+    out += line;
+    swprintf_s(line, L"VRAM %llu / %llu MiB\r\n",
+        static_cast<unsigned long long>(g_vramUsedMb.load()),
+        static_cast<unsigned long long>(g_vramBudgetMb.load()));
+    out += line;
+    swprintf_s(line, L"Process RAM %llu MiB  |  Commit %llu MiB\r\n",
+        static_cast<unsigned long long>(g_processRamMb.load()),
+        static_cast<unsigned long long>(g_processCommitMb.load()));
+    out += line;
+    swprintf_s(line, L"System free %llu MiB  |  Commit free %llu MiB\r\n",
+        static_cast<unsigned long long>(g_systemRamFreeMb.load()),
+        static_cast<unsigned long long>(g_systemCommitFreeMb.load()));
+    out += line;
+
+    out += L"Frame Gen ";
+    out += Utf8ToWide(fgMode.c_str());
+    out += L"  |  FG state ";
+    out += g_fgState.load() == 1 ? L"loaded" : (g_frameGenEnabled.load() ? L"no backend" : L"off");
+    out += L"\r\n";
+
+    swprintf_s(line, L"Frame Warp: %s (reach %.2f deg)\r\n",
+        Utf8ToWide(FrameWarpStateName(g_frameWarpState.load())).c_str(),
+        warpReach);
+    out += line;
+    out += L"DLSS 5 NR: ";
+    out += Utf8ToWide(NeuralStateName(g_neuralState.load()));
+    out += L"\r\n";
+    out += L"Backends: ";
+    out += Utf8ToWideLocal(backends);
+    out += L"\r\n";
+    out += L"F10 overlay  |  F9 log  |  View+Menu chord";
+    return out;
+}
+
+LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_ERASEBKGND: {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            FillRect(reinterpret_cast<HDC>(wParam), &rc, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            return 1;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(hwnd, &ps);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            std::wstring text;
+            {
+                std::lock_guard<std::mutex> lock(g_overlayMutex);
+                text = g_overlayText;
+            }
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(255, 205, 64));
+            DrawTextW(dc, text.c_str(), -1, &rc,
+                DT_LEFT | DT_TOP | DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_CLOSE:
+            ShowWindow(hwnd, SW_HIDE);
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+DWORD WINAPI OverlayThreadProc(LPVOID) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = OverlayWndProc;
+    wc.hInstance = g_module;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    wc.lpszClassName = L"DonPolloOverlayWindow";
+    RegisterClassExW(&wc);
+
+    HWND hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+        wc.lpszClassName, L"Don Pollo Overlay", WS_POPUP,
+        40, 40, 520, 340, nullptr, nullptr, g_module, nullptr);
+    if (!hwnd) {
+        Logf(2, "DonPollo: overlay window creation failed error=%lu", GetLastError());
+        UnregisterClassW(wc.lpszClassName, g_module);
+        return 0;
+    }
+    SetLayeredWindowAttributes(hwnd, 0, 224, LWA_ALPHA);
+    g_overlayHwnd = hwnd;
+
+    while (!g_overlayStop.load()) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(40);
+    }
+
+    DestroyWindow(hwnd);
+    g_overlayHwnd = nullptr;
+    UnregisterClassW(wc.lpszClassName, g_module);
+    return 0;
+}
+
+void EnsureOverlayThread() {
+    if (g_overlayHwnd || g_overlayThread) return;
+    g_overlayStop.store(false);
+    g_overlayThread = CreateThread(nullptr, 0, OverlayThreadProc, nullptr, 0, &g_overlayThreadId);
+    for (int i = 0; i < 50 && !g_overlayHwnd; ++i) Sleep(20);
+}
+
+void UpdateOverlay() {
+    if (!g_overlayHwnd) return;
+    if (g_overlayVisible.load()) VramGetStats(nullptr, nullptr, nullptr);
+    {
+        std::lock_guard<std::mutex> lock(g_overlayMutex);
+        g_overlayText = BuildOverlayText();
+    }
+    InvalidateRect(g_overlayHwnd, nullptr, TRUE);
+    if (g_overlayVisible.load()) {
+        HWND game = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_objectMutex);
+            if (g_swapchain) {
+                DXGI_SWAP_CHAIN_DESC desc{};
+                if (SUCCEEDED(g_swapchain->GetDesc(&desc))) game = desc.OutputWindow;
+            }
+        }
+        RECT rc{};
+        if (game && GetWindowRect(game, &rc)) {
+            SetWindowPos(g_overlayHwnd, HWND_TOPMOST, rc.left + 24, rc.top + 24, 520, 340,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            SetWindowPos(g_overlayHwnd, HWND_TOPMOST, 40, 40, 520, 340,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        ShowWindow(g_overlayHwnd, SW_SHOWNOACTIVATE);
+    } else {
+        ShowWindow(g_overlayHwnd, SW_HIDE);
+    }
+}
+
+void ToggleOverlay() {
+    EnsureOverlayThread();
+    if (!g_overlayHwnd) return;
+    const bool next = !g_overlayVisible.load();
+    g_overlayVisible.store(next);
+    UpdateOverlay();
+    Logf(1, "DonPollo: overlay %s (F10)", next ? "shown" : "hidden");
+}
+
+void LogTelemetryNow() {
+    UpdateFrameTimePercentiles();
+    UpdateMemoryTelemetry();
+    Logf(1, "DonPollo: F9 status fps=%u p50=%.1fms p99=%.1fms ram=%lluMiB commit=%lluMiB sys_free=%lluMiB commit_free=%lluMiB frame_warp=%s neural=%s fg=%s",
+        g_fps.load(), g_frameTimeP50.load(), g_frameTimeP99.load(),
+        static_cast<unsigned long long>(g_processRamMb.load()),
+        static_cast<unsigned long long>(g_processCommitMb.load()),
+        static_cast<unsigned long long>(g_systemRamFreeMb.load()),
+        static_cast<unsigned long long>(g_systemCommitFreeMb.load()),
+        FrameWarpStateName(g_frameWarpState.load()),
+        NeuralStateName(g_neuralState.load()),
+        g_fgState.load() == 1 ? "loaded" : "none");
+}
+
+void PollHotkeys() {
+    static std::mutex hotkeyMutex;
+    static bool f9Down = false;
+    static bool f10Down = false;
+    std::lock_guard<std::mutex> lock(hotkeyMutex);
+    const bool f9 = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+    const bool f10 = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+    if (f9 && !f9Down) LogTelemetryNow();
+    if (f10 && !f10Down) ToggleOverlay();
+    f9Down = f9;
+    f10Down = f10;
+}
 
 void RecordFpsFrame() {
     uint64_t frames = ++g_presentCount;
     (void)frames;
+    RecordFrameTime();
     auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(g_fpsMutex);
     ++g_fpsWindowFrames;
@@ -284,15 +871,19 @@ void RecordFpsFrame() {
         g_fps.store(fps);
         g_fpsWindowFrames = 0;
         g_fpsWindowStart = now;
+        UpdateFrameTimePercentiles();
+        UpdateMemoryTelemetry();
         // Log the first two samples, then once every ~10 seconds at 60 Hz.
         uint64_t presents = g_presentCount.load();
         if ((presents >= 60 && presents < 200) || presents % 600 == 0) {
-            Logf(1, "DonPollo: %u fps | presents=%llu draws=%llu dispatches=%llu",
-                fps,
-                static_cast<unsigned long long>(presents),
+            Logf(1, "DonPollo: %u fps | p50=%.1fms p99=%.1fms | draws=%llu dispatches=%llu ram=%lluMiB commit=%lluMiB",
+                fps, g_frameTimeP50.load(), g_frameTimeP99.load(),
                 static_cast<unsigned long long>(g_drawCount.load()),
-                static_cast<unsigned long long>(g_dispatchCount.load()));
+                static_cast<unsigned long long>(g_dispatchCount.load()),
+                static_cast<unsigned long long>(g_processRamMb.load()),
+                static_cast<unsigned long long>(g_processCommitMb.load()));
         }
+        if (g_overlayVisible.load()) UpdateOverlay();
     }
 }
 
@@ -377,6 +968,7 @@ HRESULT WINAPI Present_Detour(IDXGISwapChain* self, UINT syncInterval, UINT flag
         CaptureSwapchain(self);
         ApplyLowLatency(self);
         RecordFpsFrame();
+        PollHotkeys();
     }
     return g_originalPresent(self, syncInterval, flags);
 }
@@ -386,6 +978,7 @@ HRESULT WINAPI Present1_Detour(IDXGISwapChain1* self, UINT syncInterval, UINT fl
         CaptureSwapchain(self);
         ApplyLowLatency(self);
         RecordFpsFrame();
+        PollHotkeys();
     }
     return g_originalPresent1(self, syncInterval, flags, params);
 }
@@ -414,6 +1007,33 @@ HRESULT WINAPI ResizeBuffers1_Detour(IDXGISwapChain3* self, UINT bufferCount, UI
         g_lowLatencyApplied.store(false);
     }
     return hr;
+}
+
+HRESULT WINAPI SetFullscreenState_Detour(IDXGISwapChain* self, BOOL fullscreen, IDXGIOutput* target) {
+    if (!g_originalSetFullscreenState) return E_FAIL;
+    HRESULT hr = g_originalSetFullscreenState(self, fullscreen, target);
+    if (FAILED(hr) && fullscreen) {
+        // Match VODKA's DXGI fullscreen hardening: retry once after applying
+        // the swapchain's own display mode, then fall back to windowed instead
+        // of leaving the title in a broken state.
+        g_fullscreenRecoveries.fetch_add(1);
+        Logf(2, "DonPollo: SetFullscreenState(TRUE) failed (hr=0x%08X); retrying after ResizeTarget", static_cast<unsigned>(hr));
+        DXGI_SWAP_CHAIN_DESC desc{};
+        if (SUCCEEDED(self->GetDesc(&desc)) && g_originalResizeTarget) {
+            g_originalResizeTarget(self, &desc.BufferDesc);
+        }
+        hr = g_originalSetFullscreenState(self, fullscreen, target);
+        if (FAILED(hr)) {
+            Logf(2, "DonPollo: exclusive fullscreen unavailable (hr=0x%08X); staying windowed", static_cast<unsigned>(hr));
+            g_originalSetFullscreenState(self, FALSE, nullptr);
+        }
+    }
+    return hr;
+}
+
+HRESULT WINAPI ResizeTarget_Detour(IDXGISwapChain* self, const DXGI_MODE_DESC* desc) {
+    if (!g_originalResizeTarget) return E_FAIL;
+    return g_originalResizeTarget(self, desc);
 }
 
 HRESULT WINAPI CreateSwapChain_Detour(IDXGIFactory* self, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** swapChain) {
@@ -553,24 +1173,38 @@ void ApplyPadTuning(XINPUT_STATE* state) {
     tune(state->Gamepad.sThumbRX, state->Gamepad.sThumbRY);
 }
 
+void HandlePadChord(const XINPUT_STATE* state) {
+    if (!state) return;
+    static std::mutex chordMutex;
+    static bool held = false;
+    const WORD mask = XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START;
+    const bool both = (state->Gamepad.wButtons & mask) == mask;
+    std::lock_guard<std::mutex> lock(chordMutex);
+    if (both && !held) {
+        ToggleOverlay();
+        Logf(1, "DonPollo: View+Menu chord toggled the overlay");
+    }
+    held = both;
+}
+
 DWORD WINAPI XInputGetState14_Detour(DWORD index, XINPUT_STATE* state) {
     if (!g_originalXInputGetState14) return ERROR_DEVICE_NOT_CONNECTED;
     const DWORD result = g_originalXInputGetState14(index, state);
-    if (result == ERROR_SUCCESS) ApplyPadTuning(state);
+    if (result == ERROR_SUCCESS) { ApplyPadTuning(state); HandlePadChord(state); }
     return result;
 }
 
 DWORD WINAPI XInputGetStateEx14_Detour(DWORD index, XINPUT_STATE* state) {
     if (!g_originalXInputGetStateEx14) return ERROR_DEVICE_NOT_CONNECTED;
     const DWORD result = g_originalXInputGetStateEx14(index, state);
-    if (result == ERROR_SUCCESS) ApplyPadTuning(state);
+    if (result == ERROR_SUCCESS) { ApplyPadTuning(state); HandlePadChord(state); }
     return result;
 }
 
 DWORD WINAPI XInputGetState13_Detour(DWORD index, XINPUT_STATE* state) {
     if (!g_originalXInputGetState13) return ERROR_DEVICE_NOT_CONNECTED;
     const DWORD result = g_originalXInputGetState13(index, state);
-    if (result == ERROR_SUCCESS) ApplyPadTuning(state);
+    if (result == ERROR_SUCCESS) { ApplyPadTuning(state); HandlePadChord(state); }
     return result;
 }
 
@@ -617,6 +1251,9 @@ void InstallSwapchainVtableHooks(void* swapchain) {
     void** vtbl = *reinterpret_cast<void***>(swapchain);
     if (!vtbl) return;
     // IDXGISwapChain: Present=8, ResizeBuffers=13, Present1=22, ResizeBuffers1=39
+    // Fullscreen hardening: SetFullscreenState=10, ResizeTarget=14
+    if (!g_originalSetFullscreenState) HookFunction<SetFullscreenStateFn>("IDXGISwapChain::SetFullscreenState", vtbl[10], reinterpret_cast<void*>(&SetFullscreenState_Detour), &g_originalSetFullscreenState);
+    if (!g_originalResizeTarget) HookFunction<ResizeTargetFn>("IDXGISwapChain::ResizeTarget", vtbl[14], reinterpret_cast<void*>(&ResizeTarget_Detour), &g_originalResizeTarget);
     if (!g_originalPresent) HookFunction<PresentFn>("IDXGISwapChain::Present", vtbl[8], reinterpret_cast<void*>(&Present_Detour), &g_originalPresent);
     if (!g_originalResizeBuffers) HookFunction<ResizeBuffersFn>("IDXGISwapChain::ResizeBuffers", vtbl[13], reinterpret_cast<void*>(&ResizeBuffers_Detour), &g_originalResizeBuffers);
     if (!g_originalPresent1) HookFunction<Present1Fn>("IDXGISwapChain1::Present1", vtbl[22], reinterpret_cast<void*>(&Present1_Detour), &g_originalPresent1);
@@ -815,9 +1452,13 @@ bool Initialize(void* hModule) {
 
     Logf(1, "DonPollo %s initializing (pid=%lu)", Version(), GetCurrentProcessId());
     ApplyEnvironmentConfig();
+    ScanKnownBackends();
+    ApplyFeatureConfig();
 
     if (g_frameGenEnabled.load()) {
         FgInitialize(g_frameGenType.c_str());
+    } else {
+        g_fgState.store(0);
     }
 
     if (MH_Initialize() != MH_OK) {
@@ -847,6 +1488,15 @@ void Shutdown() {
     if (!g_initialized.exchange(false)) return;
     g_hooksReady.store(false);
 
+    // Stop the overlay window thread before any module it calls into is freed.
+    if (g_overlayThread) {
+        g_overlayStop.store(true);
+        WaitForSingleObject(g_overlayThread, 2500);
+        CloseHandle(g_overlayThread);
+        g_overlayThread = nullptr;
+        g_overlayHwnd = nullptr;
+    }
+
     FgShutdown();
 
     if (g_mhInitialized.exchange(false)) {
@@ -874,7 +1524,7 @@ void Shutdown() {
 }
 
 const char* Version() {
-    return "0.1.0-unified-hooks";
+    return "0.2.0-unified-hooks";
 }
 
 void SetHookEnabled(const char* hookName, bool enabled) {
@@ -1066,10 +1716,16 @@ void VramGetStats(uint64_t* used, uint64_t* freeBytes, uint64_t* total) {
                         }
                     }
                 }
-                Logf(1, "DonPollo: VRAM budget=%llu MiB usage=%llu MiB free=%llu MiB",
-                    static_cast<unsigned long long>(t / (1024 * 1024)),
-                    static_cast<unsigned long long>(u / (1024 * 1024)),
-                    static_cast<unsigned long long>(f / (1024 * 1024)));
+                const uint64_t usedMb = u / (1024 * 1024);
+                const uint64_t totalMb = t / (1024 * 1024);
+                const uint64_t prevUsed = g_vramUsedMb.exchange(usedMb);
+                const uint64_t prevTotal = g_vramBudgetMb.exchange(totalMb);
+                if (prevTotal == 0 || (prevUsed > usedMb ? prevUsed - usedMb : usedMb - prevUsed) >= 128) {
+                    Logf(1, "DonPollo: VRAM budget=%llu MiB usage=%llu MiB free=%llu MiB",
+                        static_cast<unsigned long long>(totalMb),
+                        static_cast<unsigned long long>(usedMb),
+                        static_cast<unsigned long long>(f / (1024 * 1024)));
+                }
             }
         }
         if (adapter3) adapter3->Release();
@@ -1160,39 +1816,97 @@ bool FgInitialize(const char* fgType) {
     std::lock_guard<std::mutex> lock(g_fgMutex);
     if (g_fgModule) return true;
 
-    // Real frame-generation backends are third-party native DLLs. Load the
-    // first one that is actually present beside the game or the injected DLL.
-    const wchar_t* candidates[] = {
-        L"MFGUnlocker.dll",
-        L"OptiScaler.dll",
-        L"dlssg_to_fsr3_amd_is_better.dll",
-        L"nvngx_dlssg.dll",
-        L"ffx_fsr3upscaler.dll",
-        L"libxess_fg.dll",
+    std::string forced;
+    {
+        std::lock_guard<std::mutex> flock(g_featureMutex);
+        forced = g_features.fgBackend;
+    }
+
+    auto try_load = [&](const wchar_t* relative, const char* label) -> bool {
+        std::wstring full = FindRuntimeFile(relative);
+        if (full.empty()) return false;
+        HMODULE mod = LoadLibraryW(full.c_str());
+        if (!mod) {
+            Logf(2, "DonPollo: %s found at %s but LoadLibrary failed error=%lu",
+                label, WideToUtf8(full.c_str()).c_str(), GetLastError());
+            return false;
+        }
+        g_fgModule = mod;
+        g_fgBackendPath = full;
+        g_fgBackendName = relative;
+        g_backendModules.push_back(mod);
+        RegisterBackend(relative, full);
+        g_fgState.store(1);
+        Logf(1, "DonPollo: frame generation backend loaded: %s (%s, request=%s)",
+            WideToUtf8(full.c_str()).c_str(), label, fgType ? fgType : "auto");
+        return true;
     };
-    std::wstring dirs[2] = { ModuleDir(g_module), ExeDir() };
-    for (const auto& dir : dirs) {
-        if (dir.empty()) continue;
-        for (const wchar_t* name : candidates) {
-            std::wstring full = dir + L"\\" + name;
-            if (GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-            HMODULE mod = LoadLibraryW(full.c_str());
-            if (mod) {
-                g_fgModule = mod;
-                g_fgBackendPath = full;
-                g_fgBackendName = name;
-                Logf(1, "DonPollo: frame generation backend loaded: %s (%s)",
-                    WideToUtf8(full.c_str()).c_str(), fgType ? fgType : "auto");
-                return true;
+
+    // Streamline needs its interposer beside the NGX DLSS-G plugin. Load the
+    // interposer first so the plugin can resolve its exports.
+    auto load_streamline = [&]() -> bool {
+        std::wstring interposer = FindRuntimeFile(L"sl.interposer.dll");
+        if (!interposer.empty()) {
+            g_streamlineModule = LoadLibraryW(interposer.c_str());
+            if (g_streamlineModule) {
+                RegisterBackend(L"sl.interposer.dll", interposer);
+                Logf(1, "DonPollo: Streamline interposer loaded: %s", WideToUtf8(interposer.c_str()).c_str());
+            } else {
+                Logf(2, "DonPollo: sl.interposer.dll LoadLibrary failed error=%lu", GetLastError());
             }
         }
+        if (try_load(L"nvngx_dlssg.dll", "DLSS-G")) return true;
+        if (try_load(L"streamline\\nvngx_dlssg.dll", "DLSS-G (streamline)")) return true;
+        if (g_streamlineModule) {
+            g_fgModule = g_streamlineModule;
+            g_fgBackendPath = interposer;
+            g_fgBackendName = L"sl.interposer.dll";
+            g_fgState.store(1);
+            Logf(1, "DonPollo: frame generation using the Streamline interposer");
+            return true;
+        }
+        return false;
+    };
+
+    if (forced == "streamline") {
+        if (load_streamline()) return true;
+    } else if (forced == "sm86") {
+        if (try_load(L"dlssg_sm86.dll", "DLSS-G SM86")) return true;
+        if (try_load(L"dlssg_sm86\\version.dll", "DLSS-G SM86 (version.dll)")) return true;
+        if (try_load(L"dlss-int8\\dlssg_sm86\\version.dll", "DLSS-G SM86 (INT8 package)")) return true;
+    } else if (forced == "mfg") {
+        if (try_load(L"MFGUnlocker.dll", "MFG Unlocker")) return true;
+    } else if (forced == "opti") {
+        if (try_load(L"OptiScaler.dll", "OptiScaler")) return true;
+    } else if (forced == "fsr") {
+        if (try_load(L"ffx_fsr3upscaler.dll", "FSR 3.1")) return true;
+        if (try_load(L"amd_fidelityfx_framegeneration_dx12.dll", "FSR frame generation")) return true;
+    } else if (forced == "xess") {
+        if (try_load(L"libxess_fg.dll", "XeSS frame generation")) return true;
+    } else {
+        // auto: prefer the most capable real backend present.
+        if (try_load(L"MFGUnlocker.dll", "MFG Unlocker")) return true;
+        if (try_load(L"OptiScaler.dll", "OptiScaler")) return true;
+        if (try_load(L"dlssg_sm86.dll", "DLSS-G SM86")) return true;
+        if (try_load(L"dlssg_sm86\\version.dll", "DLSS-G SM86 (version.dll)")) return true;
+        if (try_load(L"dlss-int8\\dlssg_sm86\\version.dll", "DLSS-G SM86 (INT8 package)")) return true;
+        if (load_streamline()) return true;
+        if (try_load(L"dlssg_to_fsr3_amd_is_better.dll", "DLSS-G to FSR3")) return true;
+        if (try_load(L"nvngx_dlssg.dll", "DLSS-G")) return true;
+        if (try_load(L"ffx_fsr3upscaler.dll", "FSR 3.1")) return true;
+        if (try_load(L"amd_fidelityfx_framegeneration_dx12.dll", "FSR frame generation")) return true;
+        if (try_load(L"libxess_fg.dll", "XeSS frame generation")) return true;
     }
-    Logf(1, "DonPollo: no frame generation backend DLL found (MFGUnlocker/OptiScaler/DLSS-FG/FSR-FG/XeSS-FG); FG disabled");
+
+    g_fgState.store(2);
+    Logf(1, "DonPollo: no frame generation backend DLL found (MFGUnlocker/OptiScaler/SM86/Streamline/DLSS-G/FSR-FG/XeSS-FG); FG disabled");
     return false;
 }
 
 void FgShutdown() {
     std::lock_guard<std::mutex> lock(g_fgMutex);
+    g_fgState.store(0);
+    HMODULE foreground = g_fgModule;
     if (g_fgModule) {
         // Do not FreeLibrary a DLL that installed hooks in this process unless
         // it was loaded by us and is safe to unload; FreeLibrary keeps the
@@ -1202,11 +1916,89 @@ void FgShutdown() {
         g_fgBackendPath.clear();
         g_fgBackendName.clear();
     }
+    for (HMODULE module : g_backendModules) {
+        if (module && module != foreground) FreeLibrary(module);
+    }
+    g_backendModules.clear();
+    if (g_streamlineModule && g_streamlineModule != foreground) {
+        FreeLibrary(g_streamlineModule);
+    }
+    g_streamlineModule = nullptr;
+    if (g_latewarpModule && g_latewarpModule != foreground) {
+        FreeLibrary(g_latewarpModule);
+    }
+    g_latewarpModule = nullptr;
+    if (g_neuralModule && g_neuralModule != foreground) {
+        FreeLibrary(g_neuralModule);
+    }
+    g_neuralModule = nullptr;
 }
 
 void FgSetMode(uint32_t mode) {
     g_frameGenMode.store(mode);
     Logf(1, "DonPollo: frame generation mode set to %u", mode);
+}
+
+void GetTelemetry(Telemetry* out) {
+    if (!out) return;
+    out->fps = g_fps.load();
+    out->p50_ms = g_frameTimeP50.load();
+    out->p99_ms = g_frameTimeP99.load();
+    out->presents = g_presentCount.load();
+    out->draws = g_drawCount.load();
+    out->dispatches = g_dispatchCount.load();
+    out->vram_used = g_vramUsedMb.load() * 1024 * 1024;
+    out->vram_budget = g_vramBudgetMb.load() * 1024 * 1024;
+    out->process_ram_mb = g_processRamMb.load();
+    out->process_commit_mb = g_processCommitMb.load();
+    out->system_ram_free_mb = g_systemRamFreeMb.load();
+    out->system_commit_free_mb = g_systemCommitFreeMb.load();
+    out->frame_warp_state = g_frameWarpState.load();
+    out->neural_state = g_neuralState.load();
+    out->fg_state = g_fgState.load();
+    {
+        std::lock_guard<std::mutex> lock(g_backendMutex);
+        out->backend_count = static_cast<int>(g_backends.size());
+    }
+}
+
+void GetFeatureStatus(char* out, size_t capacity) {
+    if (!out || capacity == 0) return;
+    std::string backends;
+    {
+        std::lock_guard<std::mutex> lock(g_backendMutex);
+        for (const auto& b : g_backends) {
+            if (!backends.empty()) backends += ", ";
+            backends += WideToUtf8(b.name.c_str());
+            if (!b.version.empty()) backends += " " + b.version;
+        }
+    }
+    if (backends.empty()) backends = "none";
+    std::string fgMode;
+    {
+        std::lock_guard<std::mutex> lock(g_configMutex);
+        fgMode = g_frameGenType.empty() ? "off" : g_frameGenType;
+    }
+    float reach = 1.9f;
+    {
+        std::lock_guard<std::mutex> lock(g_featureMutex);
+        reach = g_features.frameWarpReach;
+    }
+    snprintf(out, capacity,
+        "version=%s\n"
+        "frame_warp=%s reach=%.2f\n"
+        "neural_rendering=%s\n"
+        "frame_generation=%s state=%s\n"
+        "overlay=%s hotkeys=F9,F10 view_menu_chord=1 fullscreen_recoveries=%llu\n"
+        "backends=%s",
+        Version(),
+        FrameWarpStateName(g_frameWarpState.load()), reach,
+        NeuralStateName(g_neuralState.load()),
+        fgMode.c_str(),
+        g_fgState.load() == 1 ? "loaded" : (g_frameGenEnabled.load() ? "no backend" : "off"),
+        g_overlayVisible.load() ? "visible" : "hidden",
+        static_cast<unsigned long long>(g_fullscreenRecoveries.load()),
+        backends.c_str());
 }
 
 void SetLogCallback(LogCallback callback) {

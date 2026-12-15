@@ -72,6 +72,10 @@ async fn main() -> Result<()> {
             reflex,
             hdr,
             ultrawide,
+            frame_warp,
+            frame_warp_reach,
+            frame_warp_with_fg,
+            neural_rendering,
         } => {
             config.game_path = game_exe;
             if let Some(c) = console {
@@ -129,6 +133,27 @@ async fn main() -> Result<()> {
             std::env::set_var("LARP_REFLEX", if config.reflex { "1" } else { "0" });
             std::env::set_var("LARP_HDR", if config.hdr { "1" } else { "0" });
             std::env::set_var("LARP_ULTRAWIDE", if config.ultrawide { "1" } else { "0" });
+
+            // Reflex 2 Frame Warp / DLSS 5 NR. The launcher may have already
+            // exported these variables, so a missing flag must not disable them.
+            let inherited_warp = std::env::var("LARP_FRAME_WARP").map(|v| v == "1").unwrap_or(false);
+            std::env::set_var(
+                "LARP_FRAME_WARP",
+                if frame_warp || inherited_warp { "1" } else { "0" },
+            );
+            if let Some(reach) = frame_warp_reach {
+                std::env::set_var("LARP_FRAME_WARP_MAX_DEG", format!("{:.2}", reach.clamp(0.5, 15.0)));
+            }
+            if frame_warp_with_fg {
+                std::env::set_var("LARP_FRAME_WARP_WITH_FG", "1");
+            }
+            let inherited_nr = std::env::var("LARP_NEURAL_RENDERING").map(|v| v == "1").unwrap_or(false);
+            if neural_rendering || inherited_nr {
+                std::env::set_var("LARP_NEURAL_RENDERING", "1");
+            } else {
+                std::env::set_var("LARP_NEURAL_RENDERING", "0");
+            }
+
             if let Some(fps) = config.fps_limit {
                 std::env::set_var("LARP_FRAME_RATE", fps.to_string());
             }

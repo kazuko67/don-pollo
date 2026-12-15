@@ -22,6 +22,10 @@ pub struct RuntimeConfig {
     pub reflex: bool,
     pub hdr: bool,
     pub ultrawide: bool,
+    pub frame_warp: bool,
+    pub frame_warp_reach: f32,
+    pub frame_warp_with_fg: bool,
+    pub neural_rendering: bool,
     pub language: String,
     pub applied_fixes: Vec<String>,
 }
@@ -41,6 +45,10 @@ impl Default for RuntimeConfig {
             reflex: true,
             hdr: false,
             ultrawide: false,
+            frame_warp: false,
+            frame_warp_reach: 1.9,
+            frame_warp_with_fg: true,
+            neural_rendering: false,
             language: "es".into(),
             applied_fixes: Vec::new(),
         }
@@ -117,15 +125,35 @@ impl LauncherState {
         }
     }
 
-    /// Persist settings to %APPDATA%\DonPollo\config.json (best effort).
+    /// Persist settings atomically to `%APPDATA%\DonPollo\config.json`.
+    /// Antivirus / indexing locks on Windows are common: retry the rename a few
+    /// times instead of silently losing the user's settings (VODKA 0.7.4 fix).
     pub fn save(&self) {
         let settings = self.settings.read().clone();
         if let Some(parent) = self.config_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(&settings) {
-            let _ = std::fs::write(&self.config_path, json);
+        let Ok(json) = serde_json::to_string_pretty(&settings) else {
+            return;
+        };
+        let tmp = self.config_path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &json).is_err() {
+            let _ = std::fs::write(&self.config_path, &json);
+            return;
         }
+        for attempt in 0..6 {
+            match std::fs::rename(&tmp, &self.config_path) {
+                Ok(()) => return,
+                Err(error) if attempt < 5 => {
+                    let _ = error;
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+                Err(_) => break,
+            }
+        }
+        // Last resort: direct write (non-atomic but keeps the settings).
+        let _ = std::fs::write(&self.config_path, &json);
+        let _ = std::fs::remove_file(&tmp);
     }
 
     pub fn apply_recommended(&self) {

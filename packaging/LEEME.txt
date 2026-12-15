@@ -1,0 +1,77 @@
+============================================
+ DON POLLO - Version 0.2 (portable)
+============================================
+
+Que es esto?
+------------
+Don Pollo es un launcher y una capa de compatibilidad experimental
+para juegos de Xbox Series en Windows. Esta version incluye:
+
+  * don-pollo-launcher.exe -> launcher grafico (8 secciones)
+  * don-pollo.exe          -> CLI, runtime e inyector
+  * don-pollo.dll          -> capa de hooks DXGI/D3D12/XInput
+  * don-pollo-diag.exe     -> herramienta de diagnosticos
+  * Don Pollo Launcher.bat -> abre el launcher (instala WebView2 si falta)
+  * Jugar.bat              -> menu rapido por consola
+
+No necesita instalacion. No incluye archivos de juego. Guarda su
+configuracion, runtimes, partidas y logs en:
+  %APPDATA%\DonPollo
+
+Como usarlo
+-----------
+1. Descomprime esta carpeta donde quieras.
+2. Para el launcher grafico: doble clic en "Don Pollo Launcher.bat".
+   En la pestana Inicio pulsa "Examinar", elige la carpeta del juego
+   y despues "Lanzar juego".
+3. Para el modo consola: doble clic en "Jugar.bat".
+4. Elige Series S o Series X.
+5. Arrastra el .exe del juego a la ventana o escribe su ruta.
+6. Pulsa Enter.
+
+Tambien puedes arrastrar el .exe del juego sobre "Jugar.bat".
+
+Que funciona en esta version
+----------------------------
+* Launcher completo: las 8 pestanas hacen algo real y guardan ajustes.
+* Lanzar el juego de verdad: se crea el proceso y se inyecta
+  don-pollo.dll en el (no es un boton decorativo).
+* Hooks DXGI/D3D12 reales: Present, ResizeBuffers, dispositivo,
+  cola de comandos, listas de comandos, contadores de dibujado,
+  recuperacion de pantalla completa exclusiva y overlay en el juego.
+* Consulta real del presupuesto de VRAM del adaptador, RAM del proceso,
+  commit y percentiles p50/p99 de tiempo de frame.
+* Cache de pipelines D3D12 y modo de baja latencia (Reflex).
+* Hook de XInput: zona muerta e inversion del eje Y del mando.
+* Frame Gen y upscaling con backends reales (DLSS 310.9, DLSS RR,
+  Reflex 2 Frame Warp, DLSS 5 NR, Streamline 2.14.16, SM86 INT8,
+  FSR 2.4, XeSS 3.0.2 y MFG Unlocker) desde la pestana Runtimes.
+  Todas las descargas se verifican por SHA-256.
+* Atajos dentro del juego: F10 muestra el overlay de telemetria,
+  F9 escribe un resumen en el log y View+Menu hace lo mismo con mando.
+* Pestana Problemas con comprobaciones del sistema y correcciones
+  reales (archivo de paginacion, HAGS...). Windows pedira UAC.
+* Diagnostico, logs comprimidos, partidas con copia y restauracion,
+  y actualizaciones desde GitHub.
+
+Importante (seamos claros)
+--------------------------
+* Que un juego de Xbox Series arranque y sea jugable NO esta
+  garantizado. Don Pollo no incluye juegos ni enlaces de descarga.
+* Frame Gen y upscaling necesitan que un backend real este
+  instalado (pestana Runtimes). Sin backend no se aplican.
+* Frame Warp y Neural Rendering solo se arman en GPUs NVIDIA RTX
+  compatibles y con su DLL instalada; en otras GPUs el ajuste se
+  guarda y el log explica el motivo exacto.
+* Usa solo juegos que tengas legalmente.
+
+Requisitos
+----------
+* Windows 10 u 11 de 64 bits.
+* GPU con soporte DirectX 12.
+* WebView2 (incluido en Windows 11; el .bat lo instala si falta).
+
+Soporte
+-------
+Revisa la pestana Diagnostico del launcher y comprime los logs para
+adjuntarlos a un reporte en GitHub.

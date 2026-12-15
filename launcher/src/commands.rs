@@ -46,6 +46,10 @@ pub struct GraphicsSettingsResponse {
     pub reflex: bool,
     pub hdr: bool,
     pub ultrawide: bool,
+    pub frame_warp: bool,
+    pub frame_warp_reach: f32,
+    pub frame_warp_with_fg: bool,
+    pub neural_rendering: bool,
     pub console: String,
 }
 
@@ -60,6 +64,10 @@ pub struct UpdateGraphicsRequest {
     pub reflex: Option<bool>,
     pub hdr: Option<bool>,
     pub ultrawide: Option<bool>,
+    pub frame_warp: Option<bool>,
+    pub frame_warp_reach: Option<f32>,
+    pub frame_warp_with_fg: Option<bool>,
+    pub neural_rendering: Option<bool>,
     pub console: Option<String>,
 }
 
@@ -327,7 +335,7 @@ pub async fn get_gpu_info(state: State<'_, LauncherState>) -> Result<GpuInfoResp
         driver_version: sys.driver_version.clone(),
         recommended_console: if sys.gpu_vram_mb >= 12_000 { "Series X" } else { "Series S" }.into(),
         recommended_upscaler: recommended_upscaler.into(),
-        recommended_framegen: !backends.is_empty(),
+        recommended_framegen: framegen_available(state.settings.read().runtime.game_path.as_str()),
         installed_backends: backends,
     })
 }
@@ -423,11 +431,31 @@ pub async fn launch_game(state: State<'_, LauncherState>) -> Result<(), String> 
     if config.ultrawide {
         cmd.arg("--ultrawide");
     }
+    if config.frame_warp {
+        cmd.arg("--frame-warp");
+        cmd.args(["--frame-warp-reach", &format!("{:.2}", config.frame_warp_reach.clamp(0.5, 15.0))]);
+        if config.frame_warp_with_fg {
+            cmd.arg("--frame-warp-with-fg");
+        }
+    }
+    if config.neural_rendering {
+        cmd.arg("--neural-rendering");
+    }
 
     // Extra settings the runtime reads from the environment.
     cmd.env("LARP_LANGUAGE", &config.language);
     cmd.env("LARP_DEADZONE", format!("{:.3}", input.controller_deadzone));
     cmd.env("LARP_INVERT_Y", if input.mouse_invert_y { "1" } else { "0" });
+    cmd.env("LARP_FRAME_WARP", if config.frame_warp { "1" } else { "0" });
+    cmd.env(
+        "LARP_FRAME_WARP_MAX_DEG",
+        format!("{:.2}", config.frame_warp_reach.clamp(0.5, 15.0)),
+    );
+    cmd.env("LARP_FRAME_WARP_WITH_FG", if config.frame_warp_with_fg { "1" } else { "0" });
+    cmd.env("LARP_NEURAL_RENDERING", if config.neural_rendering { "1" } else { "0" });
+    if !config.frame_gen {
+        cmd.env("LARP_FG_BACKEND", "off");
+    }
 
     hide_console(&mut cmd);
     cmd.spawn().map_err(|e| format!("No se pudo lanzar el juego: {}", e))?;
@@ -474,6 +502,10 @@ pub async fn get_graphics_settings(state: State<'_, LauncherState>) -> Result<Gr
         reflex: rt.reflex,
         hdr: rt.hdr,
         ultrawide: rt.ultrawide,
+        frame_warp: rt.frame_warp,
+        frame_warp_reach: rt.frame_warp_reach,
+        frame_warp_with_fg: rt.frame_warp_with_fg,
+        neural_rendering: rt.neural_rendering,
         console: rt.console.clone(),
     })
 }
@@ -513,6 +545,18 @@ pub async fn update_graphics_settings(
         }
         if let Some(v) = req.ultrawide {
             rt.ultrawide = v;
+        }
+        if let Some(v) = req.frame_warp {
+            rt.frame_warp = v;
+        }
+        if let Some(v) = req.frame_warp_reach {
+            rt.frame_warp_reach = v.clamp(0.5, 15.0);
+        }
+        if let Some(v) = req.frame_warp_with_fg {
+            rt.frame_warp_with_fg = v;
+        }
+        if let Some(v) = req.neural_rendering {
+            rt.neural_rendering = v;
         }
         if let Some(v) = req.console {
             if v == "series-s" || v == "series-x" {
@@ -857,11 +901,17 @@ pub async fn reset_to_defaults(state: State<'_, LauncherState>) -> Result<(), St
     Ok(())
 }
 
-// ─── Runtimes (real detection and downloads) ───
+// ─── Runtimes (real detection, verified downloads) ───
 
 struct RuntimeFileDef {
     name: &'static str,
     url: &'static str,
+    sha256: &'static str,
+}
+
+struct ZipMemberDef {
+    archive: &'static str,
+    name: &'static str,
     sha256: &'static str,
 }
 
@@ -870,7 +920,7 @@ enum RuntimeSource {
     Zip {
         url: &'static str,
         sha256: &'static str,
-        members: &'static [(&'static str, &'static str)],
+        members: &'static [ZipMemberDef],
     },
 }
 
@@ -879,62 +929,171 @@ struct RuntimePackageDef {
     name: &'static str,
     version: &'static str,
     detail: &'static str,
+    /// Subfolder inside the runtime root. The hook scans these by name.
+    folder: &'static str,
+    /// Files (relative to `folder`) that must exist for the package to count as installed.
     files: &'static [&'static str],
+    /// DLLs also copied next to the game/engine so titles can load them normally.
+    flat: &'static [&'static str],
     source: RuntimeSource,
+}
+
+const NR_URL: &str = "https://github.com/ShyVortex/dlss-unlocked/releases/download/NR-v0.10.11/dlss-unlocked-standalone-NR-v0.10.11.zip";
+const NR_ARCHIVE_SHA: &str = "ccdaeed76f8a1cf4247909b11635b79aa23a727012a7baf867c8b4796f7488e4";
+const NR_MAX_DOWNLOAD: u64 = 820 * 1024 * 1024;
+
+fn download_limit(pkg: &RuntimePackageDef) -> u64 {
+    if pkg.id.starts_with("dlss-nr") {
+        NR_MAX_DOWNLOAD
+    } else {
+        512 * 1024 * 1024
+    }
 }
 
 // Hashes are pinned so a compromised mirror cannot silently swap the DLLs.
 const RT_PACKAGES: &[RuntimePackageDef] = &[
     RuntimePackageDef {
         id: "dlss",
-        name: "DLSS Super Resolution + Frame Gen",
-        version: "3.7 (NVIDIA)",
-        detail: "nvngx_dlss.dll y nvngx_dlssg.dll. Necesarios para el upscaling y Frame Gen de NVIDIA.",
-        files: &["nvngx_dlss.dll", "nvngx_dlssg.dll"],
-        source: RuntimeSource::Raw(&[
-            RuntimeFileDef {
-                name: "nvngx_dlss.dll",
-                url: "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlss.dll",
-                sha256: "AD4DB60310B3825F572A9BB9428993C8D9C0C7F15718A3F16FB95424E0146B3D",
-            },
-            RuntimeFileDef {
-                name: "nvngx_dlssg.dll",
-                url: "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlssg.dll",
-                sha256: "",
-            },
-        ]),
+        name: "DLSS Super Resolution",
+        version: "310.9.16 (NVIDIA)",
+        detail: "nvngx_dlss.dll firmado. Upscaling con IA en GeForce RTX.",
+        folder: "dlss",
+        files: &["nvngx_dlss.dll"],
+        flat: &["nvngx_dlss.dll"],
+        source: RuntimeSource::Raw(&[RuntimeFileDef {
+            name: "nvngx_dlss.dll",
+            url: "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlss.dll",
+            sha256: "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e",
+        }]),
     },
     RuntimePackageDef {
-        id: "fsr",
-        name: "FSR 3.1 Upscaling + Frame Gen",
-        version: "3.1 (AMD)",
-        detail: "amd_fidelityfx_upscaler_dx12.dll y amd_fidelityfx_framegeneration_dx12.dll.",
-        files: &["amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"],
-        source: RuntimeSource::Raw(&[
-            RuntimeFileDef {
-                name: "amd_fidelityfx_upscaler_dx12.dll",
-                url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll",
-                sha256: "",
-            },
-            RuntimeFileDef {
-                name: "amd_fidelityfx_framegeneration_dx12.dll",
-                url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll",
-                sha256: "",
-            },
-        ]),
+        id: "dlss-rr",
+        name: "DLSS Ray Reconstruction",
+        version: "310.9.16 (NVIDIA)",
+        detail: "nvngx_dlssd.dll. Reduce ruido en reflejos e iluminación con ray tracing.",
+        folder: "dlss",
+        files: &["nvngx_dlssd.dll"],
+        flat: &["nvngx_dlssd.dll"],
+        source: RuntimeSource::Raw(&[RuntimeFileDef {
+            name: "nvngx_dlssd.dll",
+            url: "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlssd.dll",
+            sha256: "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee",
+        }]),
     },
     RuntimePackageDef {
-        id: "xess",
-        name: "XeSS",
-        version: "3.0.2 (Intel)",
-        detail: "libxess.dll y libxess_fg.dll.",
-        files: &["libxess.dll", "libxess_fg.dll"],
+        id: "dlss-latewarp",
+        name: "Reflex 2 Frame Warp",
+        version: "310.7 (NVIDIA)",
+        detail: "nvngx_latewarp.dll. Reproyecta el último frame con la cámara actual para bajar la latencia de entrada.",
+        folder: "dlss",
+        files: &["nvngx_latewarp.dll"],
+        flat: &["nvngx_latewarp.dll"],
+        source: RuntimeSource::Raw(&[RuntimeFileDef {
+            name: "nvngx_latewarp.dll",
+            url: "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7/nvngx_latewarp.dll",
+            sha256: "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2",
+        }]),
+    },
+    RuntimePackageDef {
+        id: "dlss-nr",
+        name: "DLSS 5 Neural Rendering (RTX 50)",
+        version: "310.9.16 firmado",
+        detail: "nvngx_dlssnr.dll oficial de NVIDIA. Experimental y solo para RTX 50.",
+        folder: "dlss",
+        files: &["nvngx_dlssnr.dll"],
+        flat: &[],
         source: RuntimeSource::Zip {
-            url: "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
-            sha256: "",
+            url: NR_URL,
+            sha256: NR_ARCHIVE_SHA,
+            members: &[ZipMemberDef {
+                archive: "OptiScaler/streamline/nvngx_dlssnr.dll",
+                name: "nvngx_dlssnr.dll",
+                sha256: "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f",
+            }],
+        },
+    },
+    RuntimePackageDef {
+        id: "dlss-nr-compat",
+        name: "DLSS 5 Neural Rendering (RTX 20/30/40)",
+        version: "310.9.16 openNR",
+        detail: "nvngx_dlssnr.dll sin firma de NVIDIA. Solo si el backend compatible está instalado.",
+        folder: "dlss-nr-compat",
+        files: &["nvngx_dlssnr.dll"],
+        flat: &[],
+        source: RuntimeSource::Zip {
+            url: NR_URL,
+            sha256: NR_ARCHIVE_SHA,
+            members: &[ZipMemberDef {
+                archive: "nvngx_dlssnr.dll",
+                name: "nvngx_dlssnr.dll",
+                sha256: "cdfa6c1ec784867182164c7836f324f087b5c9f374d0c9fe46f54999feabf3ed",
+            }],
+        },
+    },
+    RuntimePackageDef {
+        id: "dlss-int8",
+        name: "DLSS INT8 / SM86",
+        version: "0.4.3-bugfix2",
+        detail: "Acelerador INT8 con backend, kernels y runtime para RTX 20/30. Incluye SR y RR.",
+        folder: "dlss-int8",
+        files: &[
+            "dlssg_sm86/version.dll",
+            "dlssg_sm86/backend/sm86_backend.dll",
+            "dlssg_sm86/kernels/fg_kernels.dll",
+            "dlssg_sm86/runtime/nvngx_dlssg.dll",
+            "dlssg_sm86/sr/nvngx_dlss.dll",
+            "dlssg_sm86/sr/sr_kernels.dll",
+            "dlssg_sm86/rr/nvngx_dlssd.dll",
+            "dlssg_sm86/rr/rr_kernels.dll",
+        ],
+        flat: &[],
+        source: RuntimeSource::Zip {
+            url: "https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip",
+            sha256: "032735c063d372d52961ca4583d449fa2f800be74d5d6373da3ee9b574bc0860",
             members: &[
-                ("/bin/libxess.dll", "libxess.dll"),
-                ("/bin/libxess_fg.dll", "libxess_fg.dll"),
+                ZipMemberDef { archive: "version.dll", name: "dlssg_sm86/version.dll", sha256: "898190fe1521027cd6b3a2a881a2558a993be7dbf9c94ec90c6128e36f634a56" },
+                ZipMemberDef { archive: "backend/sm86_backend.dll", name: "dlssg_sm86/backend/sm86_backend.dll", sha256: "2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb" },
+                ZipMemberDef { archive: "kernels/fg_kernels.dll", name: "dlssg_sm86/kernels/fg_kernels.dll", sha256: "1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3" },
+                ZipMemberDef { archive: "runtime/nvngx_dlssg.dll", name: "dlssg_sm86/runtime/nvngx_dlssg.dll", sha256: "cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72" },
+                ZipMemberDef { archive: "sr/nvngx_dlss.dll", name: "dlssg_sm86/sr/nvngx_dlss.dll", sha256: "858ccff96360c3098db9264cd6f13d04a027e09b6ce7ad5bbc297570e824b4f2" },
+                ZipMemberDef { archive: "sr/sr_kernels.dll", name: "dlssg_sm86/sr/sr_kernels.dll", sha256: "da77fb2ee39137145545511b68a179c85942b32615ddc615dcc4807a9c48801c" },
+                ZipMemberDef { archive: "rr/nvngx_dlssd.dll", name: "dlssg_sm86/rr/nvngx_dlssd.dll", sha256: "8be37e0da7a04852a84e45315f7d231ca59a3c3c71f6b4ea9680e883966b3cbf" },
+                ZipMemberDef { archive: "rr/rr_kernels.dll", name: "dlssg_sm86/rr/rr_kernels.dll", sha256: "66450c1e516c8341323adb95eb4b872b8165ee6bec0edc0c7919368c94d4cc7a" },
+            ],
+        },
+    },
+    RuntimePackageDef {
+        id: "streamline",
+        name: "NVIDIA Streamline",
+        version: "2.14.16",
+        detail: "Interposer, DLSS-G, Reflex y PCL. Base para Frame Generation y latencia baja.",
+        folder: "streamline",
+        files: &[
+            "sl.interposer.dll",
+            "sl.common.dll",
+            "sl.dlss_g.dll",
+            "sl.reflex.dll",
+            "sl.pcl.dll",
+            "nvngx_dlssg.dll",
+        ],
+        flat: &[
+            "sl.interposer.dll",
+            "sl.common.dll",
+            "sl.dlss_g.dll",
+            "sl.reflex.dll",
+            "sl.pcl.dll",
+            "nvngx_dlssg.dll",
+        ],
+        source: RuntimeSource::Zip {
+            url: "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
+            sha256: "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b",
+            members: &[
+                ZipMemberDef { archive: "bin/x64/sl.interposer.dll", name: "sl.interposer.dll", sha256: "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf" },
+                ZipMemberDef { archive: "bin/x64/sl.common.dll", name: "sl.common.dll", sha256: "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75" },
+                ZipMemberDef { archive: "bin/x64/sl.dlss_g.dll", name: "sl.dlss_g.dll", sha256: "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f" },
+                ZipMemberDef { archive: "bin/x64/sl.reflex.dll", name: "sl.reflex.dll", sha256: "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122" },
+                ZipMemberDef { archive: "bin/x64/sl.pcl.dll", name: "sl.pcl.dll", sha256: "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770" },
+                ZipMemberDef { archive: "bin/x64/nvngx_dlssg.dll", name: "nvngx_dlssg.dll", sha256: "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7" },
             ],
         },
     },
@@ -942,15 +1101,102 @@ const RT_PACKAGES: &[RuntimePackageDef] = &[
         id: "mfg",
         name: "MFG Unlocker",
         version: "1.7.3",
-        detail: "MFGUnlocker.dll: desbloquea Multi Frame Generation en tarjetas compatibles.",
+        detail: "MFGUnlocker.dll. Habilita Multi Frame Generation en tarjetas compatibles.",
+        folder: "mfg",
         files: &["MFGUnlocker.dll"],
+        flat: &["MFGUnlocker.dll"],
         source: RuntimeSource::Zip {
             url: "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip",
-            sha256: "",
-            members: &[("MFGUnlocker.dll", "MFGUnlocker.dll")],
+            sha256: "004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222",
+            members: &[ZipMemberDef {
+                archive: "MFGUnlocker.dll",
+                name: "MFGUnlocker.dll",
+                sha256: "ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c",
+            }],
+        },
+    },
+    RuntimePackageDef {
+        id: "fsr",
+        name: "AMD FidelityFX",
+        version: "2.4.0",
+        detail: "Loader, upscaler y Frame Generation firmados por AMD.",
+        folder: "fsr",
+        files: &[
+            "amd_fidelityfx_loader_dx12.dll",
+            "amd_fidelityfx_upscaler_dx12.dll",
+            "amd_fidelityfx_framegeneration_dx12.dll",
+        ],
+        flat: &[
+            "amd_fidelityfx_upscaler_dx12.dll",
+            "amd_fidelityfx_framegeneration_dx12.dll",
+        ],
+        source: RuntimeSource::Raw(&[
+            RuntimeFileDef {
+                name: "amd_fidelityfx_loader_dx12.dll",
+                url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll",
+                sha256: "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb",
+            },
+            RuntimeFileDef {
+                name: "amd_fidelityfx_upscaler_dx12.dll",
+                url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll",
+                sha256: "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace",
+            },
+            RuntimeFileDef {
+                name: "amd_fidelityfx_framegeneration_dx12.dll",
+                url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll",
+                sha256: "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6",
+            },
+        ]),
+    },
+    RuntimePackageDef {
+        id: "xess",
+        name: "Intel XeSS",
+        version: "3.0.2",
+        detail: "libxess, libxess_fg y libxell. Upscaling y Frame Generation de Intel.",
+        folder: "xess",
+        files: &["libxess.dll", "libxess_fg.dll", "libxell.dll"],
+        flat: &["libxess.dll", "libxess_fg.dll", "libxell.dll"],
+        source: RuntimeSource::Zip {
+            url: "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+            sha256: "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990",
+            members: &[
+                ZipMemberDef { archive: "bin/libxess.dll", name: "libxess.dll", sha256: "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7" },
+                ZipMemberDef { archive: "bin/libxess_fg.dll", name: "libxess_fg.dll", sha256: "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27" },
+                ZipMemberDef { archive: "bin/libxell.dll", name: "libxell.dll", sha256: "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7" },
+            ],
         },
     },
 ];
+
+fn runtime_root() -> PathBuf {
+    runtimes_dir()
+}
+
+fn package_root(pkg: &RuntimePackageDef) -> PathBuf {
+    runtime_root().join(pkg.folder)
+}
+
+fn package_installed(pkg: &RuntimePackageDef, game_path: &str) -> Option<PathBuf> {
+    let mut dirs = vec![package_root(pkg)];
+    for (_, dir) in runtime_dirs(game_path) {
+        dirs.push(dir.join(pkg.folder));
+    }
+    for dir in dirs {
+        let all = pkg.files.iter().all(|f| dir.join(f).is_file());
+        if all {
+            return Some(dir);
+        }
+        // Compatibility with installs made before packages used subfolders.
+        let flat = pkg.files.iter().all(|f| {
+            let base = f.rsplit('/').next().unwrap_or(f);
+            dir.join(base).is_file()
+        });
+        if flat {
+            return Some(dir);
+        }
+    }
+    None
+}
 
 fn runtime_dirs(game_path: &str) -> Vec<(String, PathBuf)> {
     let mut dirs = Vec::new();
@@ -964,17 +1210,15 @@ fn runtime_dirs(game_path: &str) -> Vec<(String, PathBuf)> {
             dirs.push(("Juego".to_string(), parent.to_path_buf()));
         }
     }
-    dirs.push(("Runtimes".to_string(), runtimes_dir()));
+    dirs.push(("Runtimes".to_string(), runtime_root()));
     dirs
 }
 
-fn package_installed(pkg: &RuntimePackageDef, game_path: &str) -> Option<PathBuf> {
-    for (_, dir) in runtime_dirs(game_path) {
-        if pkg.files.iter().all(|f| dir.join(f).is_file()) {
-            return Some(dir);
-        }
-    }
-    None
+fn framegen_available(game_path: &str) -> bool {
+    RT_PACKAGES
+        .iter()
+        .filter(|p| matches!(p.id, "streamline" | "mfg" | "fsr" | "xess" | "dlss-int8"))
+        .any(|p| package_installed(p, game_path).is_some())
 }
 
 fn installed_backends(game_path: &str) -> Vec<String> {
@@ -983,9 +1227,15 @@ fn installed_backends(game_path: &str) -> Vec<String> {
         if package_installed(pkg, game_path).is_some() {
             let label = match pkg.id {
                 "dlss" => "DLSS",
+                "dlss-rr" => "DLSS RR",
+                "dlss-latewarp" => "Frame Warp",
+                "dlss-nr" => "DLSS 5 NR",
+                "dlss-nr-compat" => "DLSS 5 NR compat",
+                "dlss-int8" => "SM86 INT8",
+                "streamline" => "Streamline",
+                "mfg" => "MFG Unlocker",
                 "fsr" => "FSR",
                 "xess" => "XeSS",
-                "mfg" => "MFG Unlocker",
                 _ => pkg.name,
             };
             out.push(label.to_string());
@@ -994,23 +1244,25 @@ fn installed_backends(game_path: &str) -> Vec<String> {
     out
 }
 
+fn runtime_status(pkg: &RuntimePackageDef, game_path: &str) -> RuntimeStatus {
+    let found = package_installed(pkg, game_path);
+    RuntimeStatus {
+        id: pkg.id.into(),
+        name: pkg.name.into(),
+        detail: pkg.detail.into(),
+        installed: found.is_some(),
+        version: pkg.version.into(),
+        path: found.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        required: false,
+    }
+}
+
 #[tauri::command]
 pub async fn get_runtimes_status(state: State<'_, LauncherState>) -> Result<Vec<RuntimeStatus>, String> {
     let game_path = state.settings.read().runtime.game_path.clone();
     Ok(RT_PACKAGES
         .iter()
-        .map(|pkg| {
-            let found = package_installed(pkg, &game_path);
-            RuntimeStatus {
-                id: pkg.id.into(),
-                name: pkg.name.into(),
-                detail: pkg.detail.into(),
-                installed: found.is_some(),
-                version: pkg.version.into(),
-                path: found.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-                required: false,
-            }
-        })
+        .map(|pkg| runtime_status(pkg, &game_path))
         .collect())
 }
 
@@ -1020,10 +1272,40 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+fn sha256_file(path: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("No se pudo abrir {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn verify_file_sha(path: &Path, expected: &str, what: &str) -> Result<(), String> {
+    if expected.is_empty() {
+        return Ok(());
+    }
+    let actual = sha256_file(path)?;
+    if actual.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(format!(
+            "SHA-256 incorrecto para {what}: esperado {expected}, obtenido {actual}"
+        ))
+    }
+}
+
 fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .user_agent("DonPollo-Launcher/0.1")
+        .https_only(true)
+        .timeout(Duration::from_secs(900))
+        .user_agent("DonPollo-Launcher/0.2")
         .build()
         .map_err(|e| e.to_string())?;
     let resp = client
@@ -1033,69 +1315,243 @@ fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
     if !resp.status().is_success() {
         return Err(format!("HTTP {} al descargar {}", resp.status(), url));
     }
-    resp.bytes()
+    let bytes = resp
+        .bytes()
         .map(|b| b.to_vec())
-        .map_err(|e| format!("Descarga incompleta: {}", e))
+        .map_err(|e| format!("Descarga incompleta: {}", e))?;
+    if bytes.is_empty() {
+        return Err(format!("La descarga de {} quedó vacía", url));
+    }
+    Ok(bytes)
 }
 
-fn verify_sha(bytes: &[u8], expected: &str, what: &str) -> Result<(), String> {
-    if expected.is_empty() {
-        if bytes.len() < 1024 {
-            return Err(format!("{}: descarga vacía o incompleta", what));
+fn download_to_file(url: &str, dest: &Path, limit: u64) -> Result<u64, String> {
+    use std::io::Write as _;
+    let client = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(1800))
+        .user_agent("DonPollo-Launcher/0.2")
+        .build()
+        .map_err(|e| format!("Cliente HTTP: {e}"))?;
+    let mut response = client
+        .get(url)
+        .send()
+        .map_err(|e| format!("No se pudo descargar {url}: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {} al descargar {}", response.status(), url));
+    }
+    if let Some(total) = response.content_length() {
+        if total > limit {
+            return Err(format!("El archivo pesa {total} bytes y supera el límite de {limit}"));
         }
-        return Ok(());
     }
-    let got = sha256_hex(bytes);
-    if got.eq_ignore_ascii_case(expected) {
-        Ok(())
-    } else {
-        Err(format!("Hash incorrecto para {}: esperado {}, obtenido {}", what, expected, got))
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    let mut file = std::fs::File::create(dest).map_err(|e| format!("No se pudo crear {}: {e}", dest.display()))?;
+    let mut buffer = vec![0u8; 256 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = response.read(&mut buffer).map_err(|e| format!("Descarga interrumpida: {e}"))?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        if total > limit {
+            drop(file);
+            let _ = std::fs::remove_file(dest);
+            return Err(format!("La descarga supera el límite de {limit} bytes"));
+        }
+        file.write_all(&buffer[..read]).map_err(|e| e.to_string())?;
+    }
+    file.sync_all().map_err(|e| e.to_string())?;
+    if total == 0 {
+        let _ = std::fs::remove_file(dest);
+        return Err("La descarga quedó vacía".into());
+    }
+    Ok(total)
+}
+
+fn temp_download_path(pkg: &RuntimePackageDef, extension: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "donpollo-{}-{}.{}",
+        pkg.id,
+        std::process::id(),
+        extension
+    ))
 }
 
 fn extract_zip_members(
-    bytes: &[u8],
-    members: &[(&str, &str)],
+    zip_path: &Path,
+    members: &[ZipMemberDef],
     out_dir: &Path,
 ) -> Result<Vec<PathBuf>, String> {
-    let reader = std::io::Cursor::new(bytes.to_vec());
-    let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
+    use std::io::Write as _;
+    let file = std::fs::File::open(zip_path)
+        .map_err(|e| format!("No se pudo abrir {}: {e}", zip_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("ZIP inválido: {e}"))?;
     let mut written = Vec::new();
-    for (suffix, dest) in members {
-        let mut found = false;
+    for member in members {
+        let wanted = member.archive.replace('\\', "/");
+        let mut index = None;
         for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+            let entry = archive.by_index(i).map_err(|e| e.to_string())?;
             let name = entry.name().replace('\\', "/");
-            if !name.ends_with(*suffix) {
-                continue;
+            if name == wanted || name.ends_with(&format!("/{wanted}")) {
+                index = Some(i);
+                break;
             }
-            let target = out_dir.join(dest);
-            let mut data = Vec::new();
-            entry.read_to_end(&mut data).map_err(|e| e.to_string())?;
-            std::fs::write(&target, &data).map_err(|e| e.to_string())?;
-            written.push(target);
-            found = true;
-            break;
         }
-        if !found {
-            return Err(format!("El paquete no contiene {}", suffix));
+        let index = index.ok_or_else(|| format!("El paquete no contiene {}", member.archive))?;
+        let target = out_dir.join(member.name);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
+        let staging = target.with_extension("part");
+        {
+            let mut out = std::fs::File::create(&staging).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            out.sync_all().map_err(|e| e.to_string())?;
+        }
+        if let Err(error) = verify_file_sha(&staging, member.sha256, member.name) {
+            let _ = std::fs::remove_file(&staging);
+            return Err(error);
+        }
+        std::fs::rename(&staging, &target).map_err(|e| {
+            let _ = std::fs::remove_file(&staging);
+            format!("No se pudo instalar {}: {e}", target.display())
+        })?;
+        written.push(target);
     }
     Ok(written)
 }
 
-fn copy_files(files: &[PathBuf], to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
-    for file in files {
-        let name = file.file_name().ok_or("Nombre de archivo inválido")?;
-        let dest = to.join(name);
-        if file != &dest {
-            std::fs::copy(file, &dest).map_err(|e| {
-                format!("No se pudo copiar {} a {}: {}", file.display(), dest.display(), e)
-            })?;
+fn copy_file_checked(from: &Path, to: &Path) -> Result<(), String> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if from == to {
+        return Ok(());
+    }
+    std::fs::copy(from, to).map_err(|e| {
+        format!("No se pudo copiar {} a {}: {e}", from.display(), to.display())
+    })?;
+    Ok(())
+}
+
+fn install_package_blocking(id: &str, game_path: &str) -> Result<String, String> {
+    let pkg = RT_PACKAGES
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| format!("Runtime desconocido: {id}"))?;
+    let root = package_root(pkg);
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let limit = download_limit(pkg);
+
+    let mut installed: Vec<PathBuf> = Vec::new();
+    match &pkg.source {
+        RuntimeSource::Raw(files) => {
+            for def in files.iter() {
+                let destination = root.join(def.name);
+                if destination.is_file()
+                    && verify_file_sha(&destination, def.sha256, def.name).is_ok()
+                {
+                    installed.push(destination);
+                    continue;
+                }
+                let temp = temp_download_path(pkg, "dll");
+                log_line(&format!("runtime {}: descargando {}", pkg.id, def.name));
+                let bytes = download_to_file(def.url, &temp, limit)?;
+                verify_file_sha(&temp, def.sha256, def.name)?;
+                let mut header = [0u8; 2];
+                {
+                    use std::io::Read as _;
+                    let mut f = std::fs::File::open(&temp).map_err(|e| e.to_string())?;
+                    if f.read_exact(&mut header).is_err() || &header != b"MZ" {
+                        let _ = std::fs::remove_file(&temp);
+                        return Err(format!("{} no parece un DLL de Windows", def.name));
+                    }
+                }
+                if std::fs::rename(&temp, &destination).is_err() {
+                    copy_file_checked(&temp, &destination)?;
+                    let _ = std::fs::remove_file(&temp);
+                }
+                log_line(&format!(
+                    "runtime {}: {} ({} bytes, sha256 {})",
+                    pkg.id,
+                    def.name,
+                    bytes,
+                    sha256_file(&destination).unwrap_or_default()
+                ));
+                installed.push(destination);
+            }
+        }
+        RuntimeSource::Zip { url, sha256, members } => {
+            let already: Vec<PathBuf> = members
+                .iter()
+                .map(|m| root.join(m.name))
+                .filter(|p| p.is_file())
+                .collect();
+            let complete = already.len() == members.len();
+            if !complete {
+                let temp = temp_download_path(pkg, "zip");
+                log_line(&format!("runtime {}: descargando archivo oficial", pkg.id));
+                let bytes = download_to_file(url, &temp, limit)?;
+                if let Err(error) = verify_file_sha(&temp, sha256, "el archivo oficial") {
+                    let _ = std::fs::remove_file(&temp);
+                    return Err(error);
+                }
+                let result = extract_zip_members(&temp, members, &root);
+                let _ = std::fs::remove_file(&temp);
+                installed = result?;
+                log_line(&format!(
+                    "runtime {}: archivo {} bytes verificado e instalado ({} archivos)",
+                    pkg.id,
+                    bytes,
+                    installed.len()
+                ));
+            } else {
+                log_line(&format!("runtime {}: ya estaba instalado y verificado", pkg.id));
+            }
         }
     }
-    Ok(())
+
+    // Copy the package tree to every place the hook and the game look at.
+    for (label, dir) in runtime_dirs(game_path) {
+        if label == "Runtimes" {
+            continue;
+        }
+        if pkg.folder.is_empty() {
+            continue;
+        }
+        let target_root = dir.join(pkg.folder);
+        let mut copy_error: Option<String> = None;
+        for relative in pkg.files {
+            let from = root.join(relative);
+            if from.is_file() {
+                if let Err(error) = copy_file_checked(&from, &target_root.join(relative)) {
+                    copy_error = Some(error);
+                }
+            }
+        }
+        for flat in pkg.flat {
+            let from = root.join(flat);
+            if from.is_file() {
+                if let Err(error) = copy_file_checked(&from, &dir.join(flat)) {
+                    copy_error = Some(error);
+                }
+            }
+        }
+        match copy_error {
+            Some(error) if label == "Motor" => return Err(error),
+            Some(error) => log_line(&format!("runtime {}: no se pudo copiar al juego: {}", pkg.id, error)),
+            None => log_line(&format!("runtime {}: copiado a {} ({})", pkg.id, dir.display(), label)),
+        }
+    }
+
+    Ok(root.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -1103,71 +1559,105 @@ pub async fn download_runtime(
     state: State<'_, LauncherState>,
     id: String,
 ) -> Result<String, String> {
-    let pkg = RT_PACKAGES
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| format!("Runtime desconocido: {}", id))?;
-
-    let install_dir = runtimes_dir().join(pkg.id);
-    std::fs::create_dir_all(&install_dir).map_err(|e| e.to_string())?;
-
-    let files: Vec<PathBuf> = match &pkg.source {
-        RuntimeSource::Raw(defs) => {
-            let mut files = Vec::new();
-            for def in defs.iter() {
-                let bytes = download_bytes(def.url)?;
-                verify_sha(&bytes, def.sha256, def.name)?;
-                if bytes.len() < 2 || &bytes[0..2] != b"MZ" {
-                    return Err(format!("{} no parece un DLL de Windows", def.name));
-                }
-                let target = install_dir.join(def.name);
-                std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
-                log_line(&format!("runtime {}: {} ({} bytes, sha256 {})", pkg.id, def.name, bytes.len(), sha256_hex(&bytes)));
-                files.push(target);
-            }
-            files
-        }
-        RuntimeSource::Zip { url, sha256, members } => {
-            let bytes = download_bytes(url)?;
-            verify_sha(&bytes, sha256, pkg.name)?;
-            log_line(&format!("runtime {}: zip {} bytes sha256 {}", pkg.id, bytes.len(), sha256_hex(&bytes)));
-            extract_zip_members(&bytes, members, &install_dir)?
-        }
-    };
-
-    // Install next to the engine and the game so the injected DLL finds them.
     let game_path = state.settings.read().runtime.game_path.clone();
-    let mut targets: Vec<PathBuf> = Vec::new();
-    if let Some(cli) = find_engine_cli() {
-        if let Some(parent) = cli.parent() {
-            targets.push(parent.to_path_buf());
+    tauri::async_runtime::spawn_blocking(move || install_package_blocking(&id, &game_path))
+        .await
+        .map_err(|e| format!("Tarea de instalación falló: {e}"))?
+}
+
+#[tauri::command]
+pub async fn install_recommended_runtimes(
+    state: State<'_, LauncherState>,
+) -> Result<String, String> {
+    let game_path = state.settings.read().runtime.game_path.clone();
+    let vendor = state.system_info.gpu_vendor;
+    let ids: &[&str] = match vendor {
+        GpuVendor::Nvidia => &[
+            "dlss",
+            "dlss-rr",
+            "dlss-latewarp",
+            "streamline",
+            "mfg",
+            "dlss-int8",
+        ],
+        GpuVendor::Amd => &["fsr", "xess"],
+        GpuVendor::Intel => &["xess", "fsr"],
+        GpuVendor::Unknown => &["fsr", "xess"],
+    };
+    let selected: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut installed = Vec::new();
+        let mut errors = Vec::new();
+        for id in selected {
+            match install_package_blocking(&id, &game_path) {
+                Ok(path) => installed.push(format!("{id} ({path})")),
+                Err(error) => errors.push(format!("{id}: {error}")),
+            }
         }
-    }
-    if let Some(exe) = resolve_game_exe(&game_path) {
-        if let Some(parent) = exe.parent() {
-            targets.push(parent.to_path_buf());
+        if installed.is_empty() && !errors.is_empty() {
+            return Err(errors.join("\n"));
         }
-    }
-    for target in &targets {
-        copy_files(&files, target)?;
-    }
-    log_line(&format!("runtime {} installed in {:?}", pkg.id, targets));
-    Ok(if targets.is_empty() {
-        install_dir.to_string_lossy().to_string()
-    } else {
-        targets
-            .iter()
-            .map(|t| t.to_string_lossy().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
+        let mut message = format!("Instalados: {}", installed.join(", "));
+        if !errors.is_empty() {
+            message.push_str(&format!("\nFallos: {}", errors.join("; ")));
+        }
+        Ok(message)
     })
+    .await
+    .map_err(|e| format!("Tarea de instalación falló: {e}"))?
 }
 
 #[tauri::command]
 pub async fn verify_runtimes(state: State<'_, LauncherState>) -> Result<Vec<RuntimeStatus>, String> {
-    get_runtimes_status(state).await
+    let game_path = state.settings.read().runtime.game_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let statuses = RT_PACKAGES
+            .iter()
+            .map(|pkg| {
+                let mut status = runtime_status(pkg, &game_path);
+                if !status.installed {
+                    return status;
+                }
+                let Some(root) = package_installed(pkg, &game_path) else {
+                    return status;
+                };
+                let problems = verify_installed_package(pkg, &root);
+                if !problems.is_empty() {
+                    status.installed = false;
+                    status.detail = format!("{} — verificación: {}", pkg.detail, problems.join(", "));
+                }
+                status
+            })
+            .collect::<Vec<_>>();
+        Ok(statuses)
+    })
+    .await
+    .map_err(|e| format!("Tarea de verificación falló: {e}"))?
 }
 
+fn expected_package_files(pkg: &RuntimePackageDef) -> Vec<(&'static str, &'static str)> {
+    match &pkg.source {
+        RuntimeSource::Raw(files) => files.iter().map(|f| (f.name, f.sha256)).collect(),
+        RuntimeSource::Zip { members, .. } => members.iter().map(|m| (m.name, m.sha256)).collect(),
+    }
+}
+
+fn verify_installed_package(pkg: &RuntimePackageDef, root: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, expected) in expected_package_files(pkg) {
+        let file = root.join(name);
+        if !file.is_file() {
+            problems.push(format!("falta {name}"));
+            continue;
+        }
+        match sha256_file(&file) {
+            Ok(actual) if actual.eq_ignore_ascii_case(expected) => {}
+            Ok(actual) => problems.push(format!("hash de {name}: esperado {expected}, obtenido {actual}")),
+            Err(error) => problems.push(format!("{name}: {error}")),
+        }
+    }
+    problems
+}
 // ─── Language ───
 
 #[tauri::command]

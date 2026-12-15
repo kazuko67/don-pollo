@@ -24,6 +24,8 @@
 #include <d3d12.h>
 #include <dxgi.h>
 
+#include "../include/don_pollo_exports.h"
+
 #include <cstdio>
 #include <cstdint>
 
@@ -126,6 +128,17 @@ int main(int argc, char** argv) {
     }
     std::printf("OK: DLL hooks ready\n");
 
+    using FeatureStatusFn = void (*)(char*, size_t);
+    auto featureStatus = reinterpret_cast<FeatureStatusFn>(GetProcAddress(dll, "DonPollo_GetFeatureStatus"));
+    if (featureStatus) {
+        char status[2048] = {};
+        featureStatus(status, sizeof(status));
+        std::printf("OK: feature status\n%s\n", status);
+    } else {
+        std::printf("FAIL: DonPollo_GetFeatureStatus export missing\n");
+        return 5;
+    }
+
     using IsHookEnabledFn = bool (*)(const char*);
     auto isHookEnabled = reinterpret_cast<IsHookEnabledFn>(GetProcAddress(dll, "DonPollo_IsHookEnabled"));
     if (isHookEnabled) {
@@ -205,6 +218,24 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("OK: presented %d frames\n", presented);
+
+    auto telemetry = reinterpret_cast<decltype(&DonPollo_GetTelemetry)>(GetProcAddress(dll, "DonPollo_GetTelemetry"));
+    if (telemetry) {
+        DonPolloTelemetry stats{};
+        telemetry(&stats);
+        std::printf("OK: telemetry fps=%u p50=%.1fms p99=%.1fms ram=%lluMiB commit=%lluMiB warp=%d nr=%d fg=%d backends=%d\n",
+                    stats.fps, stats.p50_ms, stats.p99_ms,
+                    static_cast<unsigned long long>(stats.process_ram_mb),
+                    static_cast<unsigned long long>(stats.process_commit_mb),
+                    stats.frame_warp_state, stats.neural_state, stats.fg_state, stats.backend_count);
+        if (stats.fps == 0 || stats.presents == 0) {
+            std::printf("FAIL: telemetry is empty\n");
+            return 6;
+        }
+    } else {
+        std::printf("FAIL: DonPollo_GetTelemetry export missing\n");
+        return 6;
+    }
 
     ctx->Release();
     dev->Release();

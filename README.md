@@ -1,4 +1,4 @@
-﻿<p align="center">
+<p align="center">
   <img src="launcher/dist/assets/dp-logo.png" alt="Don Pollo logo" width="150">
 </p>
 
@@ -7,14 +7,6 @@
 <p align="center">
   <strong>Xbox Series compatibility launcher and hook layer for Windows</strong><br>
   Red &amp; gold interface · 8 tabs · CLI · Diagnostics · C++ hooks + Rust + Tauri
-</p>
-
-<p align="center">
-  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-red"></a>
-  <img alt="Rust 1.78+" src="https://img.shields.io/badge/Rust-1.78%2B-orange">
-  <img alt="Tauri 2.x" src="https://img.shields.io/badge/Tauri-2.x-yellow">
-  <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-blue">
-  <img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-red">
 </p>
 
 > [!IMPORTANT]
@@ -28,8 +20,18 @@ Don Pollo combines three pieces that usually live in separate community projects
 |-----------|--------|---------------------|
 | **Launcher** (`don-pollo-launcher.exe`) | Working | Detects the GPU through DXGI, stores settings, checks the PC, downloads upscaling/Frame Gen backends, manages saves and updates itself from GitHub releases. |
 | **CLI + runtime** (`don-pollo.exe`) | Working | Parses the configuration, creates the game process suspended and injects `don-pollo.dll` into it (remote `LoadLibraryW`), then resumes it. |
-| **Hook DLL** (`don-pollo.dll`) | Working | Hooks DXGI/D3D12 (swapchain, device, queue, command list, draw/dispatch counters), queries the real VRAM budget, caches pipeline libraries, applies low-latency mode and XInput deadzone/Y-inversion, and loads real third-party Frame Gen/upscaling backends when they are installed. |
+| **Hook DLL** (`don-pollo.dll`) | Working | Hooks DXGI/D3D12 (swapchain, device, queue, command list, draw/dispatch counters), hardens exclusive fullscreen, inventories and arms the installed NGX/Streamline/SM86 backends, applies Reflex 2 Frame Warp and DLSS 5 Neural Rendering when their DLLs exist, reports real VRAM/RAM/commit and p50/p99 frame times, applies XInput deadzone/Y-inversion and exposes an F10 overlay plus F9 log snapshots. |
 | **Rust D3D12 crates** (`crates/`) | Experimental | Engine, upscaler, post-FX, input, audio and diagnostics building blocks used by the CLI and kept as a reference. They are not the injection path. |
+
+## What's new in 0.2.0
+
+- **Five-DLL NGX set:** DLSS Super Resolution, Ray Reconstruction, Reflex 2 Frame Warp, DLSS 5 Neural Rendering (signed + openNR compat) and SM86 INT8, plus Streamline 2.14.16, FSR 2.4 and XeSS 3.0.2. All pinned with SHA-256 per archive and per member. See [`docs/runtimes.md`](docs/runtimes.md).
+- **Reflex 2 Frame Warp** with a 0.5–15° reach slider, keep-with-FG toggle and real armed/missing/unsupported states. See [`docs/frame-warp.md`](docs/frame-warp.md).
+- **DLSS 5 Neural Rendering** resolution order (`native` → `compat`) and separate folders so the unsigned build never reaches the signed search path.
+- **Launcher:** one-click "Install recommended" set chosen from the real GPU vendor, full re-verification of installed files, and per-target copy errors that no longer abort the whole install.
+- **Hook:** p50/p99 frame times, process RAM/commit, F10 overlay with feature states, F9 log snapshots, View+Menu chord, fullscreen recovery counter, clean overlay/module shutdown.
+- **CLI:** `--frame-warp`, `--frame-warp-reach`, `--frame-warp-with-fg`, `--neural-rendering`.
+- **Repository:** working `build-60fps.ps1`, Windows CI that builds the actual package, and reproducible `scripts/get-runtimes.ps1`.
 
 ## Current status (no hype)
 
@@ -37,8 +39,10 @@ Don Pollo combines three pieces that usually live in separate community projects
 
 - The launcher opens, detects the GPU (real adapter memory via DXGI), and persists every setting to `%APPDATA%\DonPollo\config.json`.
 - The Play button launches the game through `don-pollo.exe run`, which injects the hook DLL into the game process.
-- The hook DLL installs its DXGI/D3D12 hooks and reports live FPS, presents, draws, dispatches, copies, barriers and the real VRAM budget.
-- Frame Gen and upscaling work through the backend DLLs the launcher can download (DLSS, FSR, XeSS, MFG Unlocker) or that you already have next to the game. Don Pollo does not redistribute those SDKs.
+- The hook DLL installs its DXGI/D3D12 hooks and reports live FPS, presents, draws, dispatches, copies, barriers, real VRAM budget, process RAM/commit and p50/p99 frame times.
+- Frame Gen and upscaling work through the backend DLLs the launcher can download (DLSS 310.9, DLSS Ray Reconstruction, DLSS 5 Neural Rendering, Reflex 2 Frame Warp, Streamline, SM86 INT8, FSR 2.4, XeSS 3.0.2, MFG Unlocker) or that you already have next to the game. Every download is pinned to a SHA-256. Don Pollo does not redistribute those SDKs.
+- Frame Warp, Neural Rendering and Frame Generation only arm when the matching DLL is present. The real state (armed / missing DLL / unsupported) is written to the log, to `DonPollo_GetFeatureStatus`, and to the in-game overlay.
+- In-game hotkeys: **F10** toggles the telemetry overlay, **F9** writes a full status snapshot to the log, and **View + Menu** on an Xbox controller toggles the overlay.
 - The Problems tab performs real Windows checks (pagefile, hardware GPU scheduling, engine files, game path, OneDrive, driver) and applies registry fixes through UAC.
 - Saves can be discovered, imported and backed up; logs can be zipped; the launcher updates itself from GitHub releases.
 
@@ -46,6 +50,7 @@ Don Pollo combines three pieces that usually live in separate community projects
 
 - Running any Xbox Series title playably. The compatibility layer is experimental and no specific game is supported or tested.
 - Frame Gen/upscaling without a backend DLL installed.
+- Frame Warp and DLSS 5 Neural Rendering on non-NVIDIA hardware. They are detected and configured everywhere, but they can only arm on supported RTX GPUs with the right DLL installed.
 - The Rust D3D12 engine is not a finished renderer.
 
 ## The 8 tabs
@@ -53,10 +58,10 @@ Don Pollo combines three pieces that usually live in separate community projects
 | Tab | What it does |
 |-----|--------------|
 | **Inicio** | GPU detection, game folder, recommended settings, Play/Stop, update check. |
-| **Gráficos** | Resolution, console preset, fullscreen, VSync, FPS limit, upscaler, Frame Gen, Reflex, HDR and ultrawide. |
+| **Gráficos** | Resolution, console preset, fullscreen, VSync, FPS limit, upscaler, Frame Gen, Reflex, HDR, ultrawide, Reflex 2 Frame Warp (reach in degrees) and DLSS 5 Neural Rendering. |
 | **Controles** | Controller deadzone and Y inversion (applied by the XInput hook) plus a live controller tester. |
 | **Problemas** | Real system checks with one-click fixes (UAC for registry changes). |
-| **Runtimes** | Detects and downloads the real DLSS/FSR/XeSS/MFG-Unlocker backends and copies them next to the engine and the game. |
+| **Runtimes** | Detects and downloads DLSS 310.9, DLSS RR, Reflex 2 Frame Warp, DLSS 5 NR (signed and openNR compat), Streamline 2.14.16, SM86 INT8, FSR 2.4, XeSS 3.0.2 and MFG Unlocker, then copies each package (including nested folders) next to the engine and the game. |
 | **Idioma** | Launcher language (Español / English), applied instantly. |
 | **Partidas** | Detects, imports, backs up and restores saves. |
 | **Diagnóstico** | CPU/RAM/GPU/VRAM stats, last log, log bundle, shader preparation and data folders. |
@@ -108,6 +113,9 @@ don-pollo.exe prepare-shaders "C:\Games\MyGame" --pipelines
 
 # Run a game with a console preset (injects don-pollo.dll)
 don-pollo.exe run "C:\Games\MyGame\game.exe" --execute --console series-x --resolution 1920x1080 --upscaler fsr --frame-gen 2x
+
+# Same run with Reflex 2 Frame Warp and DLSS 5 Neural Rendering armed
+don-pollo.exe run "C:\Games\MyGame\game.exe" --execute --console series-x --frame-warp --frame-warp-reach 1.9 --frame-warp-with-fg --neural-rendering
 ```
 
 ### Environment variables
@@ -124,7 +132,15 @@ set LARP_ULTRAWIDE=1
 set LARP_DEADZONE=0.15
 set LARP_INVERT_Y=0
 set LARP_LANGUAGE=en
+set LARP_FRAME_WARP=1
+set LARP_FRAME_WARP_MAX_DEG=1.9
+set LARP_FRAME_WARP_WITH_FG=1
+set LARP_NEURAL_RENDERING=1
+set LARP_NR_BACKEND=auto
+set LARP_FG_BACKEND=auto
 ```
+
+`LARP_FRAME_WARP_MAX_DEG` accepts 0.5–15 degrees (`1.9` is the default and the value VODKA documents). `LARP_NR_BACKEND` accepts `auto`, `native` or `compat`. `LARP_FG_BACKEND` accepts `auto`, `streamline`, `sm86`, `mfg`, `fsr`, `xess` or `opti`; `off` disables frame generation.
 
 ### Configuration locations
 
@@ -187,7 +203,10 @@ Also built on **Tauri**, **Rust**, **WebView2**, **MinHook**, **D3D12MemoryAlloc
 ## FAQ
 
 **Does Frame Generation actually work?**
-Only with a real backend DLL (DLSS-G, FSR FG, XeSS FG or MFG Unlocker) present next to the game or the injected DLL. The launcher can download those backends in the Runtimes tab. Without them, the option is logged as unavailable instead of pretending to work.
+Only with a real backend DLL (DLSS-G, FSR FG, XeSS FG, SM86 INT8 or MFG Unlocker) present next to the game or the injected DLL. The launcher can download those backends in the Runtimes tab. Without them, the option is logged as unavailable instead of pretending to work.
+
+**What do Frame Warp and Neural Rendering need?**
+Frame Warp needs `nvngx_latewarp.dll` and a driver that supports Reflex 2. Neural Rendering needs `nvngx_dlssnr.dll`: the NVIDIA-signed build for RTX 50, or the openNR compatibility build for RTX 20/30/40. On other GPUs the launcher still stores the setting and the hook logs the exact reason it stayed off.
 
 **Why does Windows ask for UAC?**
 Some fixes (pagefile, hardware GPU scheduling) write to `HKLM`. UAC is requested only when you press the fix button.

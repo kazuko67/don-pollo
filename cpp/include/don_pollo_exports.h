@@ -92,6 +92,32 @@ DONPOLLO_API void DonPollo_FG_SetMode(uint32_t mode); // 1=2x, 2=3x, 3=4x
 typedef void (*DonPolloLogCallback)(int level, const char* message);
 DONPOLLO_API void DonPollo_SetLogCallback(DonPolloLogCallback callback);
 
+// ============================================================================
+// Live telemetry and feature status (F9/F10 overlay + diagnostics)
+// ============================================================================
+
+typedef struct DonPolloTelemetry {
+    uint32_t fps;
+    float p50_ms;
+    float p99_ms;
+    uint64_t presents;
+    uint64_t draws;
+    uint64_t dispatches;
+    uint64_t vram_used;
+    uint64_t vram_budget;
+    uint64_t process_ram_mb;
+    uint64_t process_commit_mb;
+    uint64_t system_ram_free_mb;
+    uint64_t system_commit_free_mb;
+    int frame_warp_state;
+    int neural_state;
+    int fg_state;
+    int backend_count;
+} DonPolloTelemetry;
+
+DONPOLLO_API void DonPollo_GetTelemetry(DonPolloTelemetry* out);
+DONPOLLO_API void DonPollo_GetFeatureStatus(char* out, size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

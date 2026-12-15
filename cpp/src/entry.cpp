@@ -9,6 +9,7 @@
 
 #include <windows.h>
 #include <cstdint>
+#include <cstring>
 
 static HMODULE g_hModule = nullptr;
 
@@ -106,6 +107,18 @@ DONPOLLO_API void DonPollo_FG_SetMode(uint32_t mode) {
 
 DONPOLLO_API void DonPollo_SetLogCallback(DonPolloLogCallback callback) {
     donpollo::SetLogCallback(reinterpret_cast<donpollo::LogCallback>(callback));
+}
+
+DONPOLLO_API void DonPollo_GetTelemetry(DonPolloTelemetry* out) {
+    donpollo::Telemetry telemetry{};
+    donpollo::GetTelemetry(&telemetry);
+    static_assert(sizeof(DonPolloTelemetry) == sizeof(donpollo::Telemetry),
+                  "Telemetry layouts must match");
+    if (out) std::memcpy(out, &telemetry, sizeof(telemetry));
+}
+
+DONPOLLO_API void DonPollo_GetFeatureStatus(char* out, size_t capacity) {
+    donpollo::GetFeatureStatus(out, capacity);
 }
 
 } // extern "C"

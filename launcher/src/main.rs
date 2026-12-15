@@ -76,6 +76,7 @@ fn main() {
             // Runtimes tab
             commands::get_runtimes_status,
             commands::download_runtime,
+            commands::install_recommended_runtimes,
             commands::verify_runtimes,
 
             // Language tab

@@ -1217,7 +1217,7 @@ dependencies = [
 
 [[package]]
 name = "don-pollo"
-version = "0.1.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2594,7 +2594,7 @@ dependencies = [
 
 [[package]]
 name = "larp-audio"
-version = "0.1.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "larp-core"
-version = "0.1.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2635,7 +2635,7 @@ dependencies = [
 
 [[package]]
 name = "larp-diag"
-version = "0.1.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2657,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "larp-input"
-version = "0.1.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2682,7 +2682,7 @@ dependencies = [
 
 [[package]]
 name = "larp-launcher"
-version = "0.1.0-dev"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "parking_lot",
@@ -2703,7 +2703,7 @@ dependencies = [
 
 [[package]]
 name = "larp-mods"
-version = "0.1.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "larp-core",
@@ -2716,7 +2716,7 @@ dependencies = [
 
 [[package]]
 name = "larp-platform"
-version = "0.1.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "cfg-if",
@@ -2732,7 +2732,7 @@ dependencies = [
 
 [[package]]
 name = "larp-postfx"
-version = "0.1.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "larp-core",
@@ -2745,7 +2745,7 @@ dependencies = [
 
 [[package]]
 name = "larp-runtime"
-version = "0.1.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2759,7 +2759,7 @@ dependencies = [
 
 [[package]]
 name = "larp-ultrawide"
-version = "0.1.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "d3d12",
@@ -2775,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "larp-upscaler"
-version = "0.1.0-dev"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",

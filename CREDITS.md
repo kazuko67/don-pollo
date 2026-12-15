@@ -37,6 +37,9 @@ Don Pollo is an experimental community project. It does not start from zero: it 
 ## Other components and dependencies
 
 - **MFG-Unlocker:** https://github.com/dashdogy/MFG-Unlocker — MIT
+- **dlss-unlocked (DLSS 5 Neural Rendering builds):** https://github.com/ShyVortex/dlss-unlocked — see the repository license.
+- **dlssg_for_sm86 (DLSS INT8 / SM86):** https://github.com/sdli1995/dlssg_for_sm86 — see the repository license.
+- **VODKA runtimes (Reflex 2 Frame Warp binary):** https://github.com/skuza-oss/vodka-runtimes — see the repository license.
 - **MinHook:** https://github.com/TsudaKageyu/minhook — BSD-2-Clause (function hooking in `don-pollo.dll`)
 - **D3D12MemoryAllocator:** https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator — MIT (VRAM allocator used by the hook DLL)
 - **Tauri:** https://tauri.app/

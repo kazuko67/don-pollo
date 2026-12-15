@@ -16,12 +16,12 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-dev"
+version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 authors = ["Don Pollo Contributors"]
-repository = "https://github.com/don-pollo/don-pollo"
-description = "Don Pollo - High-performance Xbox Series compatibility layer for Windows/Linux - 60 FPS target"
+repository = "https://github.com/Donpollo666/don-pollo"
+description = "Don Pollo - Xbox Series compatibility launcher and hook layer for Windows"
 categories = ["emulation", "graphics", "multimedia"]
 keywords = ["xbox", "series", "d3d12", "compatibility", "dlss", "fsr", "frame-generation", "don-pollo"]
 
