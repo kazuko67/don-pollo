@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Build and package the portable Don Pollo release.
 .DESCRIPTION

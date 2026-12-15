@@ -1,4 +1,4 @@
-<p align="center">
+﻿<p align="center">
   <img src="launcher/dist/assets/dp-logo.png" alt="Don Pollo logo" width="150">
 </p>
 
