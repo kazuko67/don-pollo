@@ -12,6 +12,8 @@ members = [
     "crates/larp-mods",
     "crates/larp-diag",
     "crates/larp-platform",
+    "crates/larp-shader",
+    "crates/larp-tracy",
     "launcher",
 ]
 
@@ -105,6 +107,14 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 flate2 = "1.0"
 zip = "0.6"
 zstd = { version = "0.13", features = ["multithread"] }
+zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
+
+# Windows API bindings for native interop
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
+
+# In-repo shader translation and profiling crates
+larp-shader = { path = "crates/larp-shader" }
+larp-tracy = { path = "crates/larp-tracy" }
 
 # CLI
 clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }

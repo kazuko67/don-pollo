@@ -31,6 +31,7 @@ Don Pollo combines three pieces that usually live in separate community projects
 - **Launcher:** one-click "Install recommended" set chosen from the real GPU vendor, full re-verification of installed files, and per-target copy errors that no longer abort the whole install.
 - **Hook:** p50/p99 frame times, process RAM/commit, F10 overlay with feature states, F9 log snapshots, View+Menu chord, fullscreen recovery counter, clean overlay/module shutdown.
 - **CLI:** `--frame-warp`, `--frame-warp-reach`, `--frame-warp-with-fg`, `--neural-rendering`.
+- **Real shader translation:** the DXBC/DXIL-to-host translator (`larp-shader`, adapted from VODKA, GPL-3.0-or-later) is part of the workspace; `don-pollo prepare-shaders` now finds shader containers inside files, translates them and writes host DXIL with a manifest. See [`docs/shaders.md`](docs/shaders.md).
 - **Repository:** working `build-60fps.ps1`, Windows CI that builds the actual package, and reproducible `scripts/get-runtimes.ps1`.
 
 ## Current status (no hype)
@@ -44,6 +45,7 @@ Don Pollo combines three pieces that usually live in separate community projects
 - Frame Warp, Neural Rendering and Frame Generation only arm when the matching DLL is present. The real state (armed / missing DLL / unsupported) is written to the log, to `DonPollo_GetFeatureStatus`, and to the in-game overlay.
 - In-game hotkeys: **F10** toggles the telemetry overlay, **F9** writes a full status snapshot to the log, and **View + Menu** on an Xbox controller toggles the overlay.
 - The Problems tab performs real Windows checks (pagefile, hardware GPU scheduling, engine files, game path, OneDrive, driver) and applies registry fixes through UAC.
+- `don-pollo.exe prepare-shaders` scans a game folder for Xbox shader containers (even embedded in pipeline libraries), translates them with the in-repo `larp-shader` translator and writes host DXIL shaders to `%LOCALAPPDATA%\DonPollo\cache\shaders` with a manifest. See [`docs/shaders.md`](docs/shaders.md).
 - Saves can be discovered, imported and backed up; logs can be zipped; the launcher updates itself from GitHub releases.
 
 **What still does not work:**

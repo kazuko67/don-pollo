@@ -213,12 +213,122 @@ fn handle_prepare_shaders(game_dir: &Path, pipelines: bool) -> Result<()> {
     println!("  Game:  {}", game_dir.display());
     println!("  Cache: {}", cache.display());
     println!("  Pipelines: {}", if pipelines { "yes" } else { "no" });
-    println!("\nScanned game directory. Shader compilation is not available in this build.");
+
+    // Extensions that usually hold shader containers. With --pipelines every
+    // file is scanned, because pipeline libraries can have any name.
+    const KNOWN: &[&str] = &[
+        "dxbc", "dxil", "cso", "shader", "shaders", "bin", "blob", "dat", "pak", "pipeline", "pso",
+    ];
+    const MAX_FILE: u64 = 512 * 1024 * 1024;
+
+    let mut files = 0usize;
+    let mut containers = 0usize;
+    let mut translated = 0usize;
+    let mut failed = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    let mut manifest = String::new();
+
+    for entry in walkdir::WalkDir::new(game_dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let known = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| KNOWN.iter().any(|k| k.eq_ignore_ascii_case(e)))
+            .unwrap_or(true);
+        if !pipelines && !known {
+            continue;
+        }
+        if entry.metadata().map(|m| m.len() > MAX_FILE).unwrap_or(true) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            failures.push(format!("{}: unreadable", path.display()));
+            continue;
+        };
+        files += 1;
+
+        for (offset, size) in find_dxbc_containers(&bytes) {
+            let container = &bytes[offset..offset + size];
+            containers += 1;
+            match larp_shader::emit::translate(container) {
+                Ok(host) => {
+                    let digest = larp_shader::emit::container_digest(container);
+                    let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                    let out = cache.join(format!("{name}.dxil"));
+                    match std::fs::write(&out, &host.dxil) {
+                        Ok(()) => {
+                            translated += 1;
+                            manifest.push_str(&format!(
+                                "{name}  {:?}  {} bytes  from {}\n",
+                                host.stage,
+                                host.dxil.len(),
+                                path.display()
+                            ));
+                        }
+                        Err(error) => {
+                            failed += 1;
+                            failures.push(format!("{}: write {name}.dxil: {error}", path.display()));
+                        }
+                    }
+                }
+                Err(error) => {
+                    failed += 1;
+                    if failures.len() < 25 {
+                        failures.push(format!("{} @{offset:#x}: {error}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+
+    std::fs::write(cache.join("manifest.txt"), &manifest)?;
+
+    println!("\n  Files scanned:     {files}");
+    println!("  Shader containers: {containers}");
+    println!("  Translated:        {translated}");
+    println!("  Failed:            {failed}");
+    for failure in failures.iter().take(10) {
+        println!("    - {failure}");
+    }
+    if translated > 0 {
+        println!("\n  Host shaders written to {}", cache.display());
+    }
     Ok(())
 }
 
 fn escape_powershell_single_quotes(value: &str) -> String {
     value.replace('\'', "''")
+}
+
+/// Every DXBC container embedded in `bytes`, as `(offset, size)`.
+///
+/// Shaders are not always standalone files: pipeline libraries and packed
+/// data files hold them one after another, so the header is searched for at
+/// any offset and the size field (0x18) is validated before accepting one.
+fn find_dxbc_containers(bytes: &[u8]) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut at = 0usize;
+    while at + 0x20 <= bytes.len() {
+        if &bytes[at..at + 4] != b"DXBC" {
+            at += 1;
+            continue;
+        }
+        let total = u32::from_le_bytes(bytes[at + 0x18..at + 0x1C].try_into().unwrap()) as usize;
+        if total < 0x20 || at + total > bytes.len() {
+            at += 4;
+            continue;
+        }
+        found.push((at, total));
+        at += total;
+    }
+    found
 }
 
 fn handle_zip_logs(output: Option<&Path>) -> Result<PathBuf> {
@@ -333,4 +443,56 @@ fn handle_launcher() -> Result<()> {
         println!("Use the CLI: don-pollo run <game.exe>");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_dxbc_containers;
+
+    fn container(size: usize) -> Vec<u8> {
+        let mut bytes = vec![0u8; size];
+        bytes[0..4].copy_from_slice(b"DXBC");
+        bytes[0x18..0x1C].copy_from_slice(&(size as u32).to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn plain_data_has_no_containers() {
+        assert!(find_dxbc_containers(b"not a shader at all").is_empty());
+        assert!(find_dxbc_containers(&[]).is_empty());
+    }
+
+    #[test]
+    fn one_container_at_offset_zero() {
+        let bytes = container(0x40);
+        assert_eq!(find_dxbc_containers(&bytes), vec![(0, 0x40)]);
+    }
+
+    #[test]
+    fn two_containers_back_to_back() {
+        let mut bytes = container(0x40);
+        bytes.extend(container(0x30));
+        assert_eq!(find_dxbc_containers(&bytes), vec![(0, 0x40), (0x40, 0x30)]);
+    }
+
+    #[test]
+    fn container_embedded_after_a_prefix() {
+        let mut bytes = vec![0xAB; 7];
+        bytes.extend(container(0x28));
+        assert_eq!(find_dxbc_containers(&bytes), vec![(7, 0x28)]);
+    }
+
+    #[test]
+    fn truncated_container_is_rejected() {
+        let mut bytes = container(0x40);
+        bytes.truncate(0x30);
+        assert!(find_dxbc_containers(&bytes).is_empty());
+    }
+
+    #[test]
+    fn implausible_size_is_rejected() {
+        let mut bytes = container(0x40);
+        bytes[0x18..0x1C].copy_from_slice(&4u32.to_le_bytes());
+        assert!(find_dxbc_containers(&bytes).is_empty());
+    }
 }

@@ -88,7 +88,7 @@ pub enum Commands {
         #[arg(help = "Game directory")]
         game_dir: PathBuf,
         
-        #[arg(long, help = "Also precompile pipelines")]
+        #[arg(long, help = "Also scan files with unknown extensions (pipeline libraries)")]
         pipelines: bool,
     },
     

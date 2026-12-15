@@ -13,8 +13,8 @@ Don Pollo is an experimental community project. It does not start from zero: it 
 ### VODKA (original)
 
 - **Repository:** https://github.com/skuza-oss/vodka
-- **Contribution:** original Xbox Series compatibility layer, D3D12 translation approach and launcher concepts.
-- **License:** see the original repository.
+- **Contribution:** original Xbox Series compatibility layer, D3D12 translation approach, launcher concepts and the `larp-shader` DXBC/DXIL-to-host translator (adapted into `crates/larp-shader`, with `crates/larp-tracy`).
+- **License:** GPL-3.0-or-later.
 
 ### VODKA RDNA
 
