@@ -869,7 +869,7 @@ pub async fn apply_fix(state: State<'_, LauncherState>, problem_id: String) -> R
             "HAGS activado. Reinicia Windows.".into()
         }
         "engine" => {
-            open_url("https://github.com/Donpollo666/don-pollo/releases")?;
+            open_url("https://github.com/kazuko67/don-pollo/releases")?;
             "Abriendo la página de descargas.".into()
         }
         "gpu_driver" => {
@@ -2075,7 +2075,7 @@ pub async fn open_data_folder() -> Result<(), String> {
 
 // ─── Updates (GitHub releases) ───
 
-const GITHUB_REPO: &str = "Donpollo666/don-pollo";
+const GITHUB_REPO: &str = "kazuko67/don-pollo";
 
 #[derive(Serialize)]
 pub struct UpdateInfo {
@@ -2289,7 +2289,7 @@ fn prepare_update(asset_url: &str, asset_name: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn install_update(asset_url: String, asset_name: String) -> Result<String, String> {
-    if !asset_url.starts_with("https://github.com/Donpollo666/don-pollo/releases/download/") {
+    if !asset_url.starts_with("https://github.com/kazuko67/don-pollo/releases/download/") {
         return Err("URL de actualización no válida".into());
     }
     if asset_name.contains('/') || asset_name.contains('\\') || asset_name.contains("..") {
